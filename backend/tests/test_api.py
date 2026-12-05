@@ -46,6 +46,10 @@ def test_models_view_hides_keys(client):
     assert {m["id"] for m in view["models"]} >= {"m", "e"}
     assert view["keys"]["m"] is True and "test-key" not in str(view)
     assert "relevance" in view["roles"]
+    # the studio takes each engine role's model rules from here (same rules validate checks)
+    assert set(view["role_rules"]) == set(view["roles"])
+    assert view["role_rules"]["relevance"] == {"kinds": ["decision", "chat"], "decisions_api": True}
+    assert view["role_rules"]["embedding"] == {"kinds": ["embedding"], "decisions_api": False}
 
 
 def test_chat_non_streaming_and_streaming(client, fake_models):

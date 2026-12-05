@@ -11,7 +11,7 @@ from pydantic import Field
 from instruction_engine import InstructionMiddleware, ReasoningLevel, Settings, ToolGateMiddleware, text_of
 
 from ....compiler.state import FlowState
-from ....runtime.models import ENGINE_ROLES, ROLE_KINDS
+from ....runtime.models import DECISIONS_API_ROLES, ENGINE_ROLES, ROLE_KINDS
 from ....schema import OUTPUTS, Canvas, EngineModels, Loose, Node
 from ....templating import base_context, check_syntax, render
 from ...base import CONTINUE_NOTE, OPENING_NOTE, TASK_NOTE, FlowNode, GraphPart, output
@@ -123,7 +123,7 @@ class AgentNode(FlowNode):
         v.check_model(data.model, node_id, "Conversation model")
         for role in ENGINE_ROLES:
             v.check_model(getattr(data.engine_models, role), node_id, f"{role.title()} model",
-                          kinds=ROLE_KINDS[role], required=False, decisions_api=role == "relevance")
+                          kinds=ROLE_KINDS[role], required=False, decisions_api=role in DECISIONS_API_ROLES)
         if (msg := check_syntax(data.description)):
             v.err(f"Description: {msg}", node_id)
         check_canvas(v, node_id, data.canvas)

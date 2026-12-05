@@ -25,6 +25,8 @@ DECISION = ("decision", "chat")
 EMBEDDING = ("embedding",)
 ROLE_KINDS = {"relevance": DECISION, "checker": DECISION, "summarizer": CONVERSATION,
               "enrichment": CONVERSATION, "progress": CONVERSATION, "embedding": EMBEDDING}
+# Roles that may run a yes/no-only Decisions API model (see ModelProfile.decisions_api).
+DECISIONS_API_ROLES = ("relevance",)
 
 
 class ModelError(ValueError):
