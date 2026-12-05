@@ -42,6 +42,7 @@ def agent_streams(data: AgentData) -> bool:
 
 class AgentNode(FlowNode):
     type = "agent"
+    ends_turn = "an Agent"
     Data = AgentData
 
     def compile(self, b, node: Node) -> GraphPart:

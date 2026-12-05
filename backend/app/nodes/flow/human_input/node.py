@@ -24,6 +24,7 @@ class HumanInputNode(FlowNode):
     """Two graph nodes: <id> sends the question, <id>__wait pauses until the next message."""
 
     type = "human_input"
+    speaks = "Ask the user"
     Data = HumanInputData
 
     def compile(self, b, node: Node) -> GraphPart:

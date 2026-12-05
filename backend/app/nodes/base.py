@@ -45,6 +45,11 @@ class FlowNode:
 
     type: ClassVar[str]
     Data: ClassVar[type[Loose]]
+    # Flow rules (compiler/validate.py and the studio's flowEdgeAllowed read these, never type names):
+    # speaks:    talks to a user, so it can't be in a non-interactive project; the name issues use.
+    # ends_turn: in an interactive project only the Response block may follow it; the name issues use.
+    speaks: ClassVar[str | None] = None
+    ends_turn: ClassVar[str | None] = None
 
     def target(self, node_id: str, handle: str | None) -> str:
         """The graph node a connection arriving at this box (on `handle`) lands on."""

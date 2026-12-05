@@ -28,9 +28,6 @@ export function agentEdgeMeaning(a, b) {
   return null
 }
 
-// Boxes that talk to a user: not offered in non-interactive projects.
-export const SPEAKING = ['replies', 'human_input']
-
 function LabeledEdge({ id, sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition, markerEnd, data, selected }) {
   const smooth = data?.smooth
   // In the flow, lines turn just below the box they leave and then drop down the target's column.

@@ -2,7 +2,7 @@ import { Check, Field, ModelSelect } from '../../../editors/widgets.jsx'
 import { Line, Pretty, Shell } from '../../shared.jsx'
 
 const def = {
-  type: 'agent', order: 1,
+  type: 'agent', order: 1, endsTurn: true,
   label: 'Agent', icon: '🤖', color: '#dc0005',
   hint: 'Talks, uses tools, follows instructions',
   help: 'A tool-using agent. Double-click (or “Open canvas”) to draw its instructions, conditions and tools.',

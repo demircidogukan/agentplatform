@@ -37,6 +37,20 @@ def test_agent_must_end_at_response_in_interactive_projects():
     assert any("Nothing can run after an Agent" in m for m in errors(p))
 
 
+def test_replies_end_the_turn_and_speaking_boxes_need_an_interactive_project():
+    # The box classes' `ends_turn` / `speaks` drive these rules, not their type names.
+    nodes = [node("state", "state"), node("ask", "human_input"),
+             node("rep", "replies", replies=[{"id": "r1", "label": "Hi", "text": "Hi"}]),
+             node("llm", "llm", model="m", prompt="x"), node("response", "response")]
+    edges = [edge("state", "ask"), edge("ask", "rep", target_handle="r1"), edge("rep", "llm"), edge("llm", "response")]
+    msgs = errors(project("talk", nodes, edges))
+    assert any("Nothing can run after Replies" in m for m in msgs)
+    msgs = errors(project("talk2", nodes, edges, interactive=False))
+    assert any("'Ask the user' talks to a user" in m for m in msgs)
+    assert any("'Replies' talks to a user" in m for m in msgs)
+    assert not any("Nothing can run after" in m for m in msgs)
+
+
 def test_unknown_and_missing_models():
     p = simple_agent_project("nomodel")
     p.flow.nodes[1].data["model"] = "gone"

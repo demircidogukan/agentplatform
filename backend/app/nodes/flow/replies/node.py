@@ -28,6 +28,8 @@ class RepliesNode(FlowNode):
     """One graph node per row, so each incoming connection gets its own text."""
 
     type = "replies"
+    speaks = "Replies"
+    ends_turn = "Replies"
     Data = RepliesData
 
     def target(self, node_id: str, handle: str | None) -> str:

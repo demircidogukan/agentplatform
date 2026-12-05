@@ -2,7 +2,7 @@ import { Field, JText } from '../../../editors/widgets.jsx'
 import { Line, Pretty, Shell } from '../../shared.jsx'
 
 const def = {
-  type: 'human_input', order: 5,
+  type: 'human_input', order: 5, speaks: true,
   label: 'Ask the user', icon: '✋', color: '#be185d',
   hint: 'Waits for the next message',
   help: 'Sends the question (optional) and pauses the flow. The next user message is the answer: it is this box’s output and the flow continues from here instead of from State.',

@@ -2,7 +2,10 @@
 //   type, order (place in the palette), label, icon, color, dots, hint, help,
 //   data()  the settings of a new box (field names match backend/app/nodes/<canvas>/<type>/),
 //   Box     how it looks on the canvas,  Editor  its side panel,
-//   optional: scope(), titleField, helpFor(), output.
+//   optional: scope(), titleField, helpFor(), output,
+//   flow rules (twins of `speaks` / `ends_turn` on the backend box):
+//     speaks    talks to a user: not offered in non-interactive projects,
+//     endsTurn  in an interactive project only the Response block may follow it.
 // Adding a box type = adding a folder here and its twin under backend/app/nodes/.
 //
 //   flow/    the project's LangGraph flow (state, agent, llm, router, …)
@@ -17,15 +20,18 @@ export const FLOW_DEFS = load(import.meta.glob('./flow/*/index.jsx', { eager: tr
 export const AGENT_DEFS = load(import.meta.glob('./canvas/*/index.jsx', { eager: true }), 'agent')
 export const ALL_DEFS = { ...FLOW_DEFS, ...AGENT_DEFS }
 
+// Boxes that talk to a user: not offered in non-interactive projects.
+export const SPEAKING = Object.values(FLOW_DEFS).filter((def) => def.speaks).map((def) => def.type)
+
 export const nodeTypes = Object.fromEntries(Object.values(ALL_DEFS).map((def) => [def.type, def.Box]))
 
-export { EDGE_KINDS, LINK_KINDS, SPEAKING, agentEdgeMeaning, edgeTypes } from './edges.jsx'
+export { EDGE_KINDS, LINK_KINDS, agentEdgeMeaning, edgeTypes } from './edges.jsx'
 export { setters } from './canvas/condition/index.jsx'
 
 export function flowEdgeAllowed(a, b, interactive = true) {
   if (!a || !b || b === 'state' || a === 'response' || !FLOW_DEFS[a] || !FLOW_DEFS[b]) return false
   // An agent or a reply ends the turn.
-  return !interactive || !['agent', 'replies'].includes(a) || b === 'response'
+  return !interactive || !FLOW_DEFS[a].endsTurn || b === 'response'
 }
 
 // The “where does this apply” line at the bottom of agent-canvas boxes.

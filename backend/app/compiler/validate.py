@@ -111,9 +111,6 @@ def validate(project: Project, models: Models | None = None) -> list[Issue]:
     return v.issues
 
 
-SPEAKING = {"replies": "Replies", "human_input": "Ask the user"}
-
-
 def _shape_issues(project: Project, nodes: dict, out_edges: dict[str, list]) -> list[Issue]:
     """Who may answer the user, and what may come after it.
 
@@ -127,6 +124,9 @@ def _shape_issues(project: Project, nodes: dict, out_edges: dict[str, list]) -> 
 
     def kind(nid: str) -> str:
         return nodes[nid].type
+
+    def box(n) -> Any:
+        return FLOW_NODES.get(n.type)
 
     def reaches_agent(start: list[str]) -> bool:
         seen, todo = set(), list(start)
@@ -149,11 +149,11 @@ def _shape_issues(project: Project, nodes: dict, out_edges: dict[str, list]) -> 
         edges = out_edges.get(node.id, [])
         if node.type == "response" and edges:
             err("Nothing can follow the Response block", node.id)
+        speaks, what = getattr(box(node), "speaks", None), getattr(box(node), "ends_turn", None)
         if not project.interactive:
-            if node.type in SPEAKING:
-                err(f"'{SPEAKING[node.type]}' talks to a user: this project is not interactive", node.id)
-        elif node.type in ("agent", "replies"):
-            what = "an Agent" if node.type == "agent" else "Replies"
+            if speaks:
+                err(f"'{speaks}' talks to a user: this project is not interactive", node.id)
+        elif what:
             if any(kind(e.target) != "response" for e in edges):
                 err(f"Nothing can run after {what}: connect it only to the Response block", node.id)
             elif not any(kind(e.target) == "response" for e in edges):

@@ -5,7 +5,7 @@ import { JText, SYS } from '../../../editors/widgets.jsx'
 import { Pretty, Shell, columns } from '../../shared.jsx'
 
 const def = {
-  type: 'replies', order: 6,
+  type: 'replies', order: 6, speaks: true, endsTurn: true,
   label: 'Replies', icon: '🗂️', color: '#0e7490',
   hint: 'Several fixed replies in one box',
   help: 'One fixed text per row, each with its own dot. Connect a router route to the row it should answer with. The turn ends after it.',

@@ -56,7 +56,7 @@ export function useCanvasEditing({ canvas, level, selected, setSelected, setProj
     const id = nextNodeId(canvas.nodes, type)
     edit((c) => {
       // An agent or Replies box can only go to the Response block: connect it right away.
-      const end = !level && interactive && (type === 'agent' || type === 'replies') && c.nodes.find((n) => n.type === 'response')
+      const end = !level && interactive && defs[type].endsTurn && c.nodes.find((n) => n.type === 'response')
       return {
         ...c,
         nodes: [...c.nodes.map((n) => ({ ...n, selected: false })), { id, type, position, data: defs[type].data(), selected: true }],
