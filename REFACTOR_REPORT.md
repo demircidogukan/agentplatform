@@ -162,10 +162,18 @@ Explicitly **not** proposed: rewrites, TypeScript migration, new frameworks, a f
   - A7, engine roles: `GET/PUT /api/models` gain one field, `role_rules` (`{role: {kinds, decisions_api}}`), from the same `ROLE_KINDS` / new `DECISIONS_API_ROLES` the validator uses (the inline `role == "relevance"` is now that constant). The agent editor lists the roles the server sends and takes each one's model kinds from there; only titles and hints stay in the frontend. Additive API change, no existing field changed; pinned in `tests/test_api.py`. The other A7 duplicates (edge meanings, allowed flow edges, Decisions-API detection, condition rows ↔ Jinja) keep their "mirrors …" pointers.
   - `App.jsx` 544 → 292 lines, code moved verbatim into `src/studio/`: `document.js` (project document ↔ canvas, what is saved, layout on open), `useCanvasEditing.js` (changesets, connections, drops, box edits), `useCanvasView.js` (what React Flow draws), `files.js` (JSON export/import), `NewProjectModal.jsx`. Project open/save and the panels stay in `Studio`.
   - Verified: tests pass (incl. the new `role_rules` check), ruff clean, `npm run build`, a name check of every moved file; in the studio against a backend running this code: the flow draws (boxes, connections, Response bar), the agent editor shows the same six roles with the same model choices as before, a dropped box is added, selected and removed again, agent canvas in and out, no console or server errors. Nothing was saved. Not exercised: JSON export/import (download and file dialogs).
+- Revised plan after Step 6 (agreed in chat): A flow rules from box properties, F undo/redo, C export/import check, D localhost check, B = Step 7 docs, E merging the branch (the user's call).
+  - Other session's pending work committed as is (`48ff2f2`: tools choose their progress message, "consequential" removed, minimap removed); tests, ruff and build passed first.
+  - A (`93191d5`): which flow boxes talk to a user and which end the turn is a property of the box (`speaks` / `ends_turn` backend, `speaks` / `endsTurn` frontend); `validate.py`, `flowEdgeAllowed`, the palette and the drop auto-connect read it. Same rules and messages; a new test passes on the old and the new validator.
+  - F (`b348ad8`): undo/redo (`studio/useHistory.js`). Verified in the studio on a data copy: drop → Ctrl+Z → gone → Ctrl+Y → back; a drag is one step; a burst of typing in a box's title is one step; no console or server errors.
+  - C: export and import exercised on a data copy (`AGENT_STUDIO_DATA`): the exported file has the project's 8 boxes and 9 connections and no key; importing it creates an identical project. Real data untouched.
+  - D: uvicorn and Vite bind to localhost by default and CORS allows only localhost origins; nothing to change while local. Written into `AGENTS.md`.
+  - Step 7: root `AGENTS.md` (run/check commands, rules, add-a-box checklist), `frontend/README.md` refreshed.
+  - Found, not changed: `DIAGNOSIS_PROMPT` in `app/testing.py` lists old box names (`message`, `end`; no `replies`, `response`). It is model-facing text, so it waits for a decision.
 
 ## 4. Decisions
 
 1. **`parlant_middleware/`** — decided: delete. Done.
 2. **Dev tooling** — `pytest` and `ruff` added as dev-only dependencies. ESLint for the frontend: still open.
 3. **Deployment model** — decided: local, single user for now. S1 (security hardening, Step 8) stays low priority; revisit before any network exposure.
-4. **Scope** — Steps 0–5 done; later steps one at a time with approval.
+4. **Scope** — Steps 0–7 done; Step 8 (security) waits until the app leaves localhost.
