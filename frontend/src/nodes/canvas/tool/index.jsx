@@ -8,7 +8,7 @@ const def = {
   label: 'Tool', icon: '🛠️', color: '#10b981', dots: { in: true, out: false },
   hint: 'An action it can run: API, MCP, Python, mock or knowledge search',
   help: 'Inputs the model fills, and responses checked top to bottom. A response can update variables. Not connected → always available.',
-  data: () => ({ title: '', name: 'new_tool', description: '', kind: 'mock', consequential: false, parameters: [],
+  data: () => ({ title: '', name: 'new_tool', description: '', kind: 'mock', progress: 'ai', progress_text: '', parameters: [],
     cases: [{ label: 'Default', conditions: [], match: 'all', when: '', set_state: [], output: '{"ok": true}' }],
     http: { method: 'POST', url: '', headers: [], query: [], body: '{{ args | tojson }}', timeout: 30 },
     code: 'def run(args, state):\n    # args: the inputs the model filled in; state: the variables\n    return {"ok": True}\n', timeout: 20,
@@ -51,7 +51,6 @@ function Box(p) {
     {kind === 'mcp' && <Line k="Calls"><code>{d.mcp_tool || d.name}</code> <span className="muted">on {clip(d.server?.transport === 'stdio' ? d.server?.command : d.server?.url, 36) || '—'}</span></Line>}
     {updates.length > 0 && <Line k="Updates">{updates.map((v) => <span key={v} className="pill">{v}</span>)}</Line>}
     <GateLine gate={d.gate} />
-    {d.consequential && <span className="tag hi">asks before running</span>}
   </Shell>
 }
 

@@ -298,7 +298,6 @@ button.link.subtle { color: var(--text-3); font-size: 12px; font-weight: 500; }
 .react-flow__handle:hover { border-color: var(--brand); background: var(--brand-50); }
 .react-flow__controls { border-radius: var(--r-sm); overflow: hidden; box-shadow: var(--sh-2); border: 1px solid var(--line-2); }
 .react-flow__controls-button { min-height: 0; border-radius: 0; border: none; border-bottom: 1px solid var(--line-2); padding: 5px; }
-.react-flow__minimap { border-radius: var(--r); overflow: hidden; box-shadow: var(--sh-2); border: 1px solid var(--line-2); }
 .react-flow__background { background: var(--surface); }
 
 /* ── edges ───────────────────────────────────────────────────────────────── */

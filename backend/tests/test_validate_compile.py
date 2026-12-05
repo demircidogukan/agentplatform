@@ -87,7 +87,7 @@ def test_build_behavior_links_tools_and_conditions():
         node("i2", "instruction", when="", then="offer a refund"),
         node("i3", "instruction", when="", then=""),  # empty: ignored
         node("c1", "condition", mode="expression", expression="state.vip"),
-        node("t1", "tool", name="refund", kind="mock", consequential=True,
+        node("t1", "tool", name="refund", kind="mock",
              cases=[{"output": "{}", "set_state": [{"variable": "vip", "action": "set", "input": True}]}]),
         node("g", "glossary", terms=[{"name": "FAST", "description": "instant transfer", "synonyms": "fast, hızlı"}]),
         node("cv", "context_value", name="tier", value="{{ state.tier }}"),
@@ -103,7 +103,6 @@ def test_build_behavior_links_tools_and_conditions():
     by_id = {i.id: i for i in b.instructions}
     assert by_id["i2"].tools == ["refund"]  # gate "always" + a connection = in sections
     assert by_id["c1"].recheck_after_tools == ["refund"]  # the tool writes a variable
-    assert b.consequential == ["refund"]
     assert b.terms[0].synonyms == ["fast", "hızlı"]
     assert [t.name for t in b.tools] == ["refund"]
     assert b.context_values[0].name == "tier"

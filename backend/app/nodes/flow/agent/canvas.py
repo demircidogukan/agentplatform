@@ -32,7 +32,6 @@ class AgentBehavior:
     terms: list[GlossaryTerm] = field(default_factory=list)
     context_values: list[ContextValue] = field(default_factory=list)
     tools: list[BaseTool] = field(default_factory=list)
-    consequential: list[str] = field(default_factory=list)
     tool_gates: list[ToolGate] = field(default_factory=list)  # tools not always offered
     # node id → what the engine calls it (instructions use the node id)
     node_of_tool: dict[str, str] = field(default_factory=dict)

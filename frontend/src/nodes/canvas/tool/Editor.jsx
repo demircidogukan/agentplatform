@@ -3,6 +3,7 @@ import { Check, Field, List, TYPES } from '../../../editors/widgets.jsx'
 import KnowledgeToolEditor from './Knowledge.jsx'
 import McpServerSection from './McpServer.jsx'
 import Offered from './Offered.jsx'
+import Progress from './Progress.jsx'
 import { AfterCall, HttpSection, MockCases, PythonSection } from './sections.jsx'
 import { TOOL_KINDS } from './kinds.js'
 
@@ -24,7 +25,7 @@ export default function ToolEditor({ d, set, ctx, id }) {
     <Field label="What it does" hint="The model decides when to call it from this.">
       <textarea rows={2} value={d.description || ''} onChange={(e) => set({ description: e.target.value })} />
     </Field>
-    <Check checked={d.consequential} onChange={(consequential) => set({ consequential })}>Has real effects: confirm with the user first</Check>
+    <Progress d={d} set={set} />
 
     <div className="step"><span>{kind === 'mcp' ? 3 : 1}</span>Inputs {kind === 'mcp' && <small className="muted">— from the MCP tool</small>}</div>
     <List items={params} onChange={(parameters) => set({ parameters })} addLabel="Add input"

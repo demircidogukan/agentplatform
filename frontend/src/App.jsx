@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import {
-  Background, ControlButton, Controls, MiniMap, ReactFlow, ReactFlowProvider,
+  Background, ControlButton, Controls, ReactFlow, ReactFlowProvider,
   useReactFlow,
 } from '@xyflow/react'
 import '@xyflow/react/dist/style.css'
@@ -256,7 +256,6 @@ function Studio() {
           deleteKeyCode={['Delete', 'Backspace']} forceColorMode="light" minZoom={0.1} fitView
         >
           <Background gap={18} />
-          <MiniMap pannable zoomable nodeColor={(n) => ALL_DEFS[n.type]?.color || '#dc0005'} maskColor="rgba(244, 244, 249, .7)" />
           <Controls>
             <ControlButton onClick={autoLayout} title="Arrange top to bottom">
               <svg viewBox="0 0 24 24" style={{ fill: 'none', maxWidth: 14, maxHeight: 14 }} stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">

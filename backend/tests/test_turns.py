@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+import pytest
 from langchain_core.messages import AIMessage
 from langgraph.checkpoint.memory import InMemorySaver
 
@@ -58,6 +59,28 @@ async def test_agent_turn_with_tool_call_updates_state(fake_models):
     assert done2["type"] == "done" and done2["vars"]["blocked"] is True
     history = await rt.history(p, done["conversation_id"])
     assert [m["role"] for m in history["messages"]][:2] == ["user", "assistant"]
+
+
+@pytest.mark.parametrize("setting, shown", [
+    ({}, ["Let me block it."]),
+    ({"progress": "text", "progress_text": "Blocking your card. One moment."}, ["Blocking your card. One moment."]),
+    ({"progress": "text", "progress_text": ""}, []),
+    ({"progress": "none"}, []),
+])
+async def test_tool_decides_its_progress_message(fake_models, setting, shown):
+    canvas = bank_canvas()
+    canvas["nodes"][1]["data"].update(setting)
+    p = storage.save_project(simple_agent_project(f"turn-progress-{len(shown)}", canvas=canvas,
+                                                  variables=[{"name": "blocked", "type": "boolean", "default": False}]))
+    fake_models.script = [
+        AIMessage(content="Let me block it.", tool_calls=[{"name": "block_card", "args": {"last4": "4417"}, "id": "c1"}]),
+        "Your card ending 4417 is blocked.",
+    ]
+    events, done = await run_turn(Runtime(InMemorySaver()), p, message="I lost my card 4417")
+
+    assert done["type"] == "done", done
+    assert [e["text"] for e in events if e["type"] == "message" and e["kind"] == "progress"] == shown
+    assert [m["text"] for m in done["messages"] if m.get("kind") == "progress" and m["text"]] == shown
 
 
 async def test_greeting_router_replies_and_ask_the_user(fake_models):

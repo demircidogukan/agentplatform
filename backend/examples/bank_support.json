@@ -204,7 +204,6 @@
                 "data": {
                   "name": "block_card",
                   "description": "Permanently block a card.",
-                  "consequential": false,
                   "parameters": [
                     {
                       "name": "card_id",

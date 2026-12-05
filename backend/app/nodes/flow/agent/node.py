@@ -72,7 +72,6 @@ class AgentNode(FlowNode):
                 check_tool_calls=data.check_tool_calls,
             ),
             llm=engine_llm,
-            consequential_tools=behavior.consequential,
             enrichment_cache_path=str(b.runtime_dir / "enrichment.json"),
         )
         # Every tool is given to the agent; the gate (outermost) decides which ones the model

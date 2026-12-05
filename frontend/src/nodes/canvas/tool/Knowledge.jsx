@@ -1,5 +1,6 @@
 import { Field, List } from '../../../editors/widgets.jsx'
 import Offered from './Offered.jsx'
+import Progress from './Progress.jsx'
 import { AfterCall } from './sections.jsx'
 
 const KB_OPS = { eq: 'is', neq: 'is not', in: 'is one of', not_in: 'is not one of', gt: '>', gte: '≥', lt: '<', lte: '≤' }
@@ -33,6 +34,7 @@ export default function KnowledgeToolEditor({ d, set, ctx, id }) {
           <datalist id={`kbv-${f.field}`}>{(kb?.fields?.[f.field]?.values || []).map((v) => <option key={v} value={v} />)}</datalist>
         </div>} />
     </Field>
+    <Progress d={d} set={set} />
     <AfterCall d={d} set={set} ctx={ctx} step={1} inputs={['query']} />
     <Offered d={d} set={set} ctx={ctx} id={id} />
   </>

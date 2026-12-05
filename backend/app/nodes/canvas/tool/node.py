@@ -45,8 +45,6 @@ class ToolBox(CanvasBox):
         out.out.node_of_tool[d.name] = box.id
         if (gate := tool_gate(d)) is not None:
             out.out.tool_gates.append(gate)
-        if d.consequential:
-            out.out.consequential.append(d.name)
 
     def validate(self, c, box: Node, d: ToolData) -> None:
         from ....compiler.validate import IDENT

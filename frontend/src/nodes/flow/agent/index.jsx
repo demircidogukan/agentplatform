@@ -50,7 +50,7 @@ function engineRoles(catalog) {
 function StreamSwitch({ d, set }) {
   const checked = d.check_replies || (d.canvas?.nodes || []).some((n) => n.type === 'instruction' && n.data.check_reply)
   return <div style={{ marginBottom: 12 }}>
-    <label className="check"><input type="checkbox" disabled={checked} checked={!checked && d.stream !== false} onChange={(e) => set({ stream: e.target.checked })} />Stream the reply as it is written</label>
+    <label className="check"><input type="checkbox" disabled={checked} checked={!checked && d.stream !== false} onChange={(e) => set({ stream: e.target.checked })} />Stream</label>
     {checked && <div className="tiny">Off while replies are checked: the user would see drafts the check rejects.</div>}
   </div>
 }

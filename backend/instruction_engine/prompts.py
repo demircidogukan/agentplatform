@@ -51,9 +51,8 @@ Platform-level principles (the business instructions come later):
 5. Don't ask "anything else?" before the current request is resolved.
 6. Only offer services and facts found in this prompt, tool results or the conversation. Never use outside knowledge. Acknowledge information gaps directly instead of improvising.
 7. Answer in the language of the user's last message unless told otherwise.
-8. Tools marked CONSEQUENTIAL have real-world effects: confirm with the user before calling them.
-9. When an applicable instruction has a tool attached, prefer running it over asking permission (except CONSEQUENTIAL tools). Take argument values only from what the conversation explicitly provides for that purpose; ask for missing required inputs.
-10. Never claim an action was done unless a tool result shows it.
+8. When an applicable instruction has a tool attached, prefer running it over asking permission. Take argument values only from what the conversation explicitly provides for that purpose; ask for missing required inputs.
+9. Never claim an action was done unless a tool result shows it.
 """
 
 REMINDER = """\
@@ -249,7 +248,7 @@ def check_prompt(kind: str, conversation: str, instructions: Sequence[Instructio
         task = (
             "Review the tool calls the agent is about to make. Check that each call is warranted by the "
             "conversation and the instructions, that argument values come from what the user explicitly "
-            "provided for that purpose (never guessed), and that CONSEQUENTIAL tools were confirmed by the user first."
+            "provided for that purpose (never guessed)."
         )
     else:
         task = (

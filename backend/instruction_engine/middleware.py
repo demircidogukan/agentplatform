@@ -41,6 +41,12 @@ def merge_dicts(left: dict[str, Any] | None, right: dict[str, Any] | None) -> di
     return {**(left or {}), **(right or {})}
 
 
+def _tool_progress(tool: Any) -> tuple[str, str]:
+    """A tool's (progress mode, own text); tools that say nothing are "ai"."""
+    meta = getattr(tool, "metadata", None) or {}
+    return meta.get("progress") or "ai", str(meta.get("progress_text") or "").strip()
+
+
 class InstructionState(AgentState):
     # Engine memory across turns: active set, glossary terms, summary, ...
     instruction_session: NotRequired[dict[str, Any]]
@@ -81,7 +87,6 @@ class InstructionMiddleware(AgentMiddleware[InstructionState]):
         settings: Settings | None = None,
         llm: LLMClient | None = None,
         api_key: str | None = None,
-        consequential_tools: Sequence[str] = (),
         enrichment_cache_path: str | None = None,
         name: str | None = None,
     ) -> None:
@@ -96,7 +101,6 @@ class InstructionMiddleware(AgentMiddleware[InstructionState]):
         self.context_values = list(context_values)
         self.agent_name = agent_name
         self.agent_description = agent_description
-        self.consequential = set(consequential_tools)
         self.enrichment_cache_path = enrichment_cache_path
         self.prefilter = SemanticPrefilter(self.llm, self.settings)
         self.glossary = GlossarySelector(self.llm, self.settings, self.terms)
@@ -215,14 +219,12 @@ class InstructionMiddleware(AgentMiddleware[InstructionState]):
                 return response
 
             if ai.tool_calls and not ctx.giving_up:
-                await self._handle_progress_message(ai, ctx, decision)
-                if self._needs_tool_check(ctx, ai, tools_by_name):
+                await self._handle_progress_message(ai, ctx, decision, tools_by_name)
+                if self._needs_tool_check(ctx):
                     verdict = await check(
                         self.llm, "tools", render_conversation(ctx.messages, ctx.summary),
                         [e.instruction for e in ctx.matched],
-                        "\n".join(f"{c['name']}({c['args']})"
-                                  + (" [CONSEQUENTIAL]" if self._is_consequential(c["name"], tools_by_name) else "")
-                                  for c in ai.tool_calls),
+                        "\n".join(f"{c['name']}({c['args']})" for c in ai.tool_calls),
                     )
                     if verdict.has_violation and retries < self.settings.max_check_retries:
                         ctx.step_notes = verdict.correction
@@ -293,6 +295,13 @@ class InstructionMiddleware(AgentMiddleware[InstructionState]):
                 note = PROGRESS_NOTES[decision].format(interval=self.settings.progress_interval_seconds)
             else:
                 decision = "passthrough"
+        if decision in ("initial", "interval", "passthrough"):
+            # Don't pay for a sentence that a tool's own setting would throw away.
+            own = [n for n in ctx.available_tools if _tool_progress(tools_by_name.get(n))[0] != "ai"]
+            if own and len(own) == len(ctx.available_tools):
+                note = PROGRESS_NOTES["discourage"]
+            elif own and note:
+                note = f"{note} Do not write that sentence when calling: {', '.join(own)}."
 
         system = system_instructions(
             agent_name=self.agent_name,
@@ -311,9 +320,6 @@ class InstructionMiddleware(AgentMiddleware[InstructionState]):
             step_notes=ctx.step_notes,
             directives=ctx.directives,
         )
-        consequential = [n for n in ctx.available_tools if self._is_consequential(n, tools_by_name)]
-        if consequential and not ctx.giving_up:
-            step += f"\n\nCONSEQUENTIAL tools (confirm with the user before calling): {', '.join(consequential)}"
         if request.system_message is not None and text_of(request.system_message).strip():
             system = text_of(request.system_message) + "\n\n" + system
 
@@ -348,12 +354,23 @@ class InstructionMiddleware(AgentMiddleware[InstructionState]):
             tool_calls=[c["name"] for c in (ai.tool_calls if ai is not None else [])],
         )
 
-    async def _handle_progress_message(self, ai: AIMessage, ctx: TurnContext, decision: str | None) -> None:
-        """Text the model wrote before its tool call is the progress message.
+    async def _handle_progress_message(self, ai: AIMessage, ctx: TurnContext, decision: str | None,
+                                       tools_by_name: dict[str, Any]) -> None:
+        """Text the model wrote before its tool call is the progress message, unless the
+        tools being called bring their own text or want none (their "progress" metadata).
         Emitted here, i.e. before the tools node runs."""
         text = text_of(ai).strip()
         allowed = decision in ("initial", "interval", "passthrough")
-        if text:
+        settings = [_tool_progress(tools_by_name.get(c["name"])) for c in ai.tool_calls]
+        own = next((t for mode, t in settings if mode == "text" and t), None)
+        if allowed and own:
+            ai.content = text = own
+        elif all(mode != "ai" for mode, _ in settings):
+            ai.content = ""
+            if text:
+                events.stage("progress_message.suppressed", text=text)
+            return
+        elif text:
             if not allowed:
                 ai.content = ""  # runtime enforcement: suppress
                 events.stage("progress_message.suppressed", text=text)
@@ -375,19 +392,10 @@ class InstructionMiddleware(AgentMiddleware[InstructionState]):
         events.emit("progress_message", text=text, before_tools=[c["name"] for c in ai.tool_calls])
         ctx.last_visible_at = time.monotonic()
 
-    def _is_consequential(self, name: str, tools_by_name: dict[str, Any]) -> bool:
-        tool = tools_by_name.get(name)
-        meta = getattr(tool, "metadata", None) or {}
-        return name in self.consequential or bool(meta.get("consequential"))
-
-    def _needs_tool_check(self, ctx: TurnContext, ai: AIMessage, tools_by_name: dict[str, Any]) -> bool:
+    def _needs_tool_check(self, ctx: TurnContext) -> bool:
         if ctx.reasoning_level == ReasoningLevel.MIN:
             return False
-        return (
-            ctx.check_tool_calls
-            or self.settings.check_tool_calls
-            or any(self._is_consequential(c["name"], tools_by_name) for c in ai.tool_calls)
-        )
+        return ctx.check_tool_calls or self.settings.check_tool_calls
 
     # ── 4. wrap_tool_call ─────────────────────────────────────────────────
     async def awrap_tool_call(self, request: ToolCallRequest,
