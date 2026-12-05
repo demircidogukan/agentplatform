@@ -5,7 +5,6 @@
   against its non-trigger examples (or other instructions' texts). An instruction is
   found when the best decision over the conversation queries clears a flat margin, or
   an "[always]" example is within cosine 0.9 of a user message.
-- score_tools: centered cosine between tool texts and the conversation queries.
 - GlossarySelector: lexical name/synonym hits + per-message embedding top-k, into a
   sticky per-session set.
 """
@@ -15,7 +14,7 @@ from __future__ import annotations
 import asyncio
 import re
 from dataclasses import dataclass
-from typing import Any, Sequence
+from typing import Sequence
 
 import numpy as np
 
@@ -161,38 +160,6 @@ class SemanticPrefilter:
             score = 1 / (1 + np.exp(-margin)) if np.isfinite(margin) else 0.0
             out.append((instruction, relevant, float(score)))
         return out
-
-
-def tool_text(tool: Any) -> str:
-    sections = [f"# {tool.name}"]
-    if getattr(tool, "description", None):
-        sections.append(tool.description)
-    try:
-        props = (tool.args_schema.model_json_schema() if hasattr(tool.args_schema, "model_json_schema") else tool.args_schema or {}).get("properties", {})
-    except Exception:
-        props = {}
-    if props:
-        sections.append("Parameters:\n" + "\n".join(f"- {k}: {v.get('description', '')}".rstrip(": ") for k, v in sorted(props.items())))
-    return "\n\n".join(sections)
-
-
-async def score_tools(llm: LLMClient, tools: Sequence[Any], queries: list[str]) -> dict[str, float]:
-    """Route embedding.tools."""
-    if not tools or not queries:
-        return {t.name: 0.0 for t in tools}
-    tool_vecs, query_vecs = await asyncio.gather(
-        llm.embed([tool_text(t) for t in tools], "embedding.tools"),
-        llm.embed(queries, "embedding.tools"),
-    )
-    tv = np.asarray(tool_vecs, dtype=np.float64)
-    qv = np.asarray(query_vecs, dtype=np.float64)
-    centroid = tv.mean(axis=0)
-    tu, t_valid = _units(tv - centroid)
-    qu, q_valid = _units(qv - centroid)
-    qu = qu[q_valid]
-    if qu.shape[0] == 0:
-        return {t.name: 0.0 for t in tools}
-    return {t.name: (float((qu @ tu[i]).max()) if t_valid[i] else 0.0) for i, t in enumerate(tools)}
 
 
 class GlossarySelector:

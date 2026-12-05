@@ -9,7 +9,7 @@ from langchain_core.messages import AnyMessage
 from langgraph.graph.message import add_messages
 from typing_extensions import TypedDict
 
-from instruction_engine.middleware import merge_dicts
+from instruction_engine import merge_dicts
 
 from ..schema import OUTPUTS, StateUpdate
 from ..templating import base_context, coerce, evaluate

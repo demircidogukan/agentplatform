@@ -442,7 +442,9 @@ function Studio() {
   const defs = level ? AGENT_DEFS : FLOW_DEFS
   const hasState = project?.flow.nodes.some((n) => n.type === 'state')
   const hasResponse = project?.flow.nodes.some((n) => n.type === 'response')
-  const ctx = { interactive, variables, readable, models: catalog.models, catalog, kbs, openKbs: () => setModal('kbs'), openCanvas }
+  // Inside an agent: its canvas, so a box's editor can change its connections (a tool's "Only in").
+  const ctx = { interactive, variables, readable, models: catalog.models, catalog, kbs, openKbs: () => setModal('kbs'), openCanvas,
+    canvas: level ? canvas : null, editCanvas: level ? edit : null }
 
   // One panel on the right: the selected box's settings and the test chat take turns in it.
   const showEditor = !!editingView && tab === 'editor'

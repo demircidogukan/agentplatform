@@ -27,8 +27,7 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, interrupt
 from pydantic import Field, create_model
 
-from instruction_engine import InstructionMiddleware, ReasoningLevel, Settings, events
-from instruction_engine.prompts import text_of
+from instruction_engine import InstructionMiddleware, ReasoningLevel, Settings, ToolGateMiddleware, events, text_of
 
 from ..runtime.models import Models
 from ..schema import (
@@ -152,7 +151,13 @@ class FlowBuilder:
             consequential_tools=behavior.consequential,
             enrichment_cache_path=str(self.runtime_dir / "enrichment.json"),
         )
-        agent = create_agent(model, tools=behavior.tools, middleware=[middleware], name=node.id)
+        # Every tool is given to the agent; the gate (outermost) decides which ones the model
+        # is offered at each call, then the engine chooses among those.
+        stack: list[Any] = [middleware]
+        if behavior.tool_gates:
+            stack.insert(0, ToolGateMiddleware(behavior.tool_gates, engine_llm, settings=middleware.settings,
+                                               agent_description=data.name or "Assistant"))
+        agent = create_agent(model, tools=behavior.tools, middleware=stack, name=node.id)
 
         async def run(state: FlowState, config: RunnableConfig) -> dict[str, Any]:
             before = list(state.get("messages") or [])

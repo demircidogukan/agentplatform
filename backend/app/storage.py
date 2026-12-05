@@ -69,7 +69,20 @@ def write_json(path: Path, data: Any, indent: int | None = 1) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_name(path.name + ".tmp")
         tmp.write_text(json.dumps(data, ensure_ascii=False, indent=indent, default=str), encoding="utf-8")
-        tmp.replace(path)
+        _replace(tmp, path)
+
+
+def _replace(src: Path, dst: Path, attempts: int = 10) -> None:
+    """os.replace, retried: on Windows it fails with "Access denied" while another
+    process (antivirus, indexer, a reader) briefly has the target open."""
+    for attempt in range(attempts):
+        try:
+            src.replace(dst)
+            return
+        except PermissionError:
+            if attempt == attempts - 1:
+                raise
+            time.sleep(0.01 * 2 ** min(attempt, 5))
 
 
 _write = write_json

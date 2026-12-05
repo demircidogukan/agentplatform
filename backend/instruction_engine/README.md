@@ -42,9 +42,12 @@ The app uses it in `app/compiler/build.py` (one middleware per Agent node) and
    - Links are applied until stable: triggers add, requires drop, blocks remove.
      Then overrides and `priority` set instructions aside.
 3. **`awrap_model_call`**, once per reasoning step.
-   - At the first step, tools are scored by embedding and limited to
-     `max_tools`. The tools of selected instructions come first, then those of the
-     active set, then the rest.
+   - Each step picks the tools: a tool connected to instructions ("Only in" a
+     section) is offered only while one of them is in play; the others always.
+     A `ToolGateMiddleware` placed before this one (`tool_gate.py`) can close tools
+     first, by a variable check, an AI decision or similarity. A call to a closed
+     tool is refused with an error the model reads. Selected instructions still list
+     their tools in the step block ("Tools for this: ...").
    - The system prompt holds the instructions in play and the glossary. A
      per-step block holds this turn's selected instructions, overridden ones,
      retry notes and directives.

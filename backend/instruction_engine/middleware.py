@@ -32,6 +32,7 @@ from .prefilter import GlossarySelector, SemanticPrefilter
 from .prompts import PROGRESS_NOTES, render_conversation, step_instructions, system_instructions, text_of
 from .selection import InstructionSelector, TurnContext
 from .stages import check, enrich_instructions, fallback_progress_message, summarize_history
+from .tool_gate import refuse
 
 _SENTENCE_END = re.compile(r"[.!?…](?=\s|$)")
 
@@ -182,7 +183,7 @@ class InstructionMiddleware(AgentMiddleware[InstructionState]):
             )
         if ctx.steps > 0 and (set(ctx.executed_tools) - ctx.rechecked_after or ctx.tool_returned_instructions):
             try:
-                await self.selector.update(ctx, ctx.all_tools)
+                await self.selector.update(ctx)
             except Exception as exc:
                 events.emit("warning", where="recheck", error=repr(exc))
         return None
@@ -198,14 +199,9 @@ class InstructionMiddleware(AgentMiddleware[InstructionState]):
             return await handler(request)
 
         tools_by_name = {n: t for t in request.tools if (n := _tool_name(t))}
-        if not ctx.tools_prepared:
-            ctx.all_tools = [t for t in request.tools if hasattr(t, "name")]
-            try:
-                await self.selector.prepare_tools(ctx, ctx.all_tools)
-            except Exception as exc:
-                ctx.available_tools = list(tools_by_name)
-                events.emit("warning", where="tool_selection", error=repr(exc))
-            ctx.tools_prepared = True
+        # Every step: the instructions in play change after tools, and a ToolGateMiddleware
+        # outside this one may have opened or closed tools.
+        self.selector.select_tools(ctx, list(tools_by_name))
 
         ctx.steps += 1
         retries = 0
@@ -267,12 +263,12 @@ class InstructionMiddleware(AgentMiddleware[InstructionState]):
                        tools_by_name: dict[str, Any]) -> tuple[ModelRequest, str | None]:
         by_id = self.selector.instructions
         # Everything in play: active set + always-in-prompt (LOW importance, bare
-        # cross-referential) − blocked this turn.
+        # cross-referential) − blocked this turn. The same set decides "Only in" tools.
+        playing = self.selector.in_play(ctx)
         in_play = [
             i for i in by_id.values()
             if not i.id.startswith("<tool-instruction")
-            and i.id not in ctx.blocked
-            and (i.id in ctx.active_set or i.importance.name == "LOW" or self.selector.always_in_prompt(i))
+            and i.id in playing
             and (i.then or i.tools)  # bare conditions are not instructions to follow
         ]
         terms = [self.glossary.terms[t] for t in ctx.terms if t in self.glossary.terms]
@@ -398,6 +394,8 @@ class InstructionMiddleware(AgentMiddleware[InstructionState]):
                               handler: Callable[[ToolCallRequest], Awaitable[Any]]) -> Any:
         ctx = self._ctx(request.state)
         call = request.tool_call
+        if ctx is not None and call["name"] not in ctx.available_tools:
+            return refuse(call)  # closed this step ("Only in" a section that is not in play)
         events.emit("tool_call", name=call["name"], args=call["args"], id=call.get("id"))
         started = time.perf_counter()
         result = await handler(request)

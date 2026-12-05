@@ -25,8 +25,8 @@ async def test_c1_tool_returned_instructions_stay_on_their_turn():
     b = TurnContext(messages=[HumanMessage("hello")], session={})
     a.tool_returned_instructions.append({"content": "Mention the fee.", "_tool": "quote"})
 
-    await mw.selector.update(a, [])
-    await mw.selector.update(b, [])
+    await mw.selector.update(a)
+    await mw.selector.update(b)
 
     assert set(mw.selector.instructions) == shared_before  # nothing leaked into the shared selector
     assert [e.instruction.then for e in a.matched] == ["Mention the fee."]

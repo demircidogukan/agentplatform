@@ -150,6 +150,8 @@ function Graph({ agent, counts, open, setOpen }) {
   </div>
 }
 
+const GATE_LABEL = { expression: 'variables', ai: 'AI decides', similarity: 'similarity' }
+
 export default function AgentBuilder({ agent, onAgent, canvas, edit, onEdit, selected, issuesOf, agentTurn, kbById, kbs = [], catalog = [], variables }) {
   const { nodes, edges } = canvas
   const [open, setOpen] = useState('prompt')
@@ -205,8 +207,6 @@ export default function AgentBuilder({ agent, onAgent, canvas, edit, onEdit, sel
     const gone = [id, ...own]
     edit((c) => ({ ...c, nodes: c.nodes.filter((x) => !gone.includes(x.id)), edges: c.edges.filter((e) => !gone.includes(e.source) && !gone.includes(e.target)) }))
   }
-  const link = (s, t) => edit((c) => ({ ...c, edges: [...c.edges, { id: uid('e'), source: s, target: t }] }))
-  const unlink = (s, t) => edit((c) => ({ ...c, edges: c.edges.filter((e) => !(e.source === s && e.target === t)) }))
 
   const turnOf = (n) => {
     if (!agentTurn) return null
@@ -219,18 +219,19 @@ export default function AgentBuilder({ agent, onAgent, canvas, edit, onEdit, sel
   const terms = glossaries.flatMap((g) => (g.data.terms || []).filter((t) => t.name))
   const counts = { prompt: sections.length + 1, tools: tools.length, terms: terms.length, facts: facts.length }
 
-  // Which sections a tool is kept for (none = any section may use it).
+  // When a tool is offered: its gate and the sections it is kept for. Set in the tool's
+  // editor ("Offered to the model"); shown here read-only.
   const useIn = (t) => {
-    const kept = edges.filter((e) => e.target === t.id && ['instruction', 'condition'].includes(byId[e.source]?.type)).map((e) => byId[e.source])
-    const free = sections.filter((s) => !kept.includes(s))
-    return <div className="ag-use" onClick={(e) => e.stopPropagation()}>
-      <span className="muted">{kept.length ? 'Only in:' : 'Any section can use it'}</span>
-      {kept.map((s) => <span key={s.id} className="ab-chip">{nameOf(s) || 'untitled'}<button title="Remove" onClick={() => unlink(s.id, t.id)}>×</button></span>)}
-      {free.length > 0 && <select className="ab-add-sel" value="" onChange={(e) => e.target.value && link(e.target.value, t.id)}>
-        <option value="">+ only in section…</option>
-        {free.map((s) => <option key={s.id} value={s.id}>{nameOf(s) || 'untitled'}</option>)}
-      </select>}
+    const isRule = (n) => ['instruction', 'condition'].includes(n?.type)
+    const kept = edges.filter((e) => (e.target === t.id && isRule(byId[e.source])) || (e.source === t.id && isRule(byId[e.target])))
+      .map((e) => byId[e.source === t.id ? e.target : e.source])
+    const mode = t.data.gate?.mode || 'always'
+    if (GATE_LABEL[mode]) return <div className="ag-use"><span className="ab-chip" title="Offered only while this holds">🔒 {GATE_LABEL[mode]}</span></div>
+    if (mode === 'section' || kept.length) return <div className="ag-use">
+      <span className="muted">In sections:</span>
+      {kept.length ? kept.map((s) => <span key={s.id} className="ab-chip">{nameOf(s) || 'untitled'}</span>) : <span className="warn small">none picked</span>}
     </div>
+    return <div className="ag-use"><span className="muted">Always offered</span></div>
   }
   const card = (n, sub, extra) => <div key={n.id} className={`ab-item ${n.data.kind === 'knowledge' ? 'kb' : ''} ${selected === n.id ? 'active' : ''} ${turnOf(n) ? 'lit' : ''}`} onClick={() => onEdit(n.id)}>
     <div className="ab-item-h"><span>{iconOf(n)}</span><b className="grow">{nameOf(n) || 'Untitled'}</b>

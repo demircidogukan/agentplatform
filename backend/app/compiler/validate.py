@@ -321,6 +321,18 @@ def _agent_issues(nid: str, data: AgentData, variables: set[str], models: Models
                     err("Pick the MCP tool to call", b.id)
             if d.kind != "mock" and (msg := check_syntax(d.output)):
                 err(f"Output: {msg}", b.id)
+            if d.gate.mode == "expression" and (msg := check_syntax(d.gate.expression, expression=True)):
+                err(f"Offered when: {msg}", b.id)
+            elif d.gate.mode == "ai" and not d.gate.condition.strip():
+                err("Offered when: describe the situation the AI should look for", b.id)
+            elif d.gate.mode == "similarity" and not any(s.strip() for s in d.gate.examples):
+                err("Offered when: add at least one example message", b.id)
+            sections = [e for e in data.canvas.edges if b.id in (e.source, e.target)
+                        and (boxes.get(e.target if e.source == b.id else e.source) or b).type in ("instruction", "condition")]
+            if d.gate.mode == "section" and not sections:
+                err("Offered in sections: pick at least one section", b.id)
+            elif d.gate.mode in ("expression", "ai", "similarity") and sections:
+                warn("Offered by its own check: its connections to sections are ignored", b.id)
             for u in d.set_state + [u for c in d.cases for u in c.set_state]:
                 if u.variable and u.variable not in variables:
                     warn(f"Updates '{u.variable}', which is not declared on State", b.id)

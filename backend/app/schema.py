@@ -332,6 +332,20 @@ class KnowledgeFilter(Loose):
     value: str = ""  # Jinja; an empty result skips the filter
 
 
+class ToolGate(Loose):
+    """When the model is offered the tool. The agent always has every tool; a closed
+    tool is left out of the model call and refused if it is called anyway.
+    Same modes as a Condition box, plus "always" and "section": offered while one of
+    the sections (instructions, Condition boxes) connected to it is in the prompt.
+    An "always" tool with connections counts as "section" (projects made before gates)."""
+
+    mode: Literal["always", "expression", "ai", "similarity", "section"] = "always"
+    expression: str = ""  # Jinja boolean over state (the UI compiles rows into it); empty = open
+    condition: str = ""  # ai mode: the situation in plain words
+    examples: list[str] = Field(default_factory=list)  # similarity mode: example user messages
+    threshold: float = Field(0.5, ge=0, le=1)  # similarity mode
+
+
 class ToolData(Loose):
     title: str = ""
     name: str = ""
@@ -339,6 +353,7 @@ class ToolData(Loose):
     kind: Literal["mock", "http", "python", "mcp", "knowledge"] = "mock"
     parameters: list[ToolParam] = Field(default_factory=list)
     consequential: bool = False
+    gate: ToolGate = Field(default_factory=ToolGate)
     # mock
     cases: list[MockCase] = Field(default_factory=list)
     # http

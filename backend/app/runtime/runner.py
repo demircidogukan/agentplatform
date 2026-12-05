@@ -26,7 +26,7 @@ from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.types import Command
 
-from instruction_engine.prompts import text_of
+from instruction_engine import text_of
 
 from .. import storage
 from ..compiler.build import ROW, WAIT, CompileError, compile_project

@@ -9,9 +9,7 @@ from __future__ import annotations
 import os
 from typing import Any
 
-from instruction_engine import ModelRoutes, Route
-from instruction_engine.config import OPENROUTER_URL
-from instruction_engine.llm_client import LLMClient
+from instruction_engine import OPENROUTER_URL, LLMClient, ModelRoutes, Route
 
 from .. import storage
 from ..schema import EngineModels, ModelProfile

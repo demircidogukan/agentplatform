@@ -3,10 +3,10 @@
 fill():   strategy per instruction → [predicate | semantic prefilter | LLM relevance check
           (per-instruction fan-out or one batch request)] in parallel with glossary
           selection → link resolution (triggers / requires / blocks / overrides).
-prepare_tools(): score tools against the conversation and pick the tool catalog.
+select_tools(): the tools of this step: a tool connected to instructions (sections)
+          is offered only while one of them is in play; the others always.
 update(): after tools ran → re-check instructions gated on those tools, fold in
-          instructions the tools returned, lexical glossary hits from tool output,
-          reselect tools.
+          instructions the tools returned, lexical glossary hits from tool output.
 prune():  after the turn, keep the active set bounded.
 """
 
@@ -24,7 +24,7 @@ from pydantic import BaseModel
 from . import events
 from .config import Importance, ReasoningLevel, Settings
 from .llm_client import LLMClient
-from .prefilter import GlossarySelector, SemanticPrefilter, score_tools
+from .prefilter import GlossarySelector, SemanticPrefilter
 from .prompts import decision_question, decision_state, relevance_prompt, render_conversation, render_line, text_of
 from .definitions import ContextValue, Evaluation, Instruction, Link
 
@@ -56,7 +56,6 @@ class TurnContext:
     blocked: set[str] = field(default_factory=set)
     terms: dict[str, int] = field(default_factory=dict)
     rendered_term_ids: set[str] = field(default_factory=set)
-    tool_scores: dict[str, float] = field(default_factory=dict)
     available_tools: list[str] = field(default_factory=list)
     executed_tools: list[str] = field(default_factory=list)
     rechecked_after: set[str] = field(default_factory=set)
@@ -69,8 +68,6 @@ class TurnContext:
     steps: int = 0
     last_visible_at: float | None = None
     giving_up: bool = False
-    all_tools: list[Any] = field(default_factory=list)
-    tools_prepared: bool = False  # tool scoring runs once, at the first model call
     started_at: float = field(default_factory=time.monotonic)
 
     @property
@@ -260,16 +257,10 @@ class InstructionSelector:
 
     # ── fill: initial preparation ──────────────────────────────────────────
     async def fill(self, ctx: TurnContext) -> None:
-        """Instruction selection and glossary selection, in parallel. Tool scoring
-        needs the agent's tool list, which a middleware only sees at the first model
-        call, so it runs there (`prepare_tools`)."""
+        """Instruction selection and glossary selection, in parallel."""
         ctx.active_set = {iid for iid in ctx.session.get("active_set", {}) if iid in self.instructions}
         evaluations = await self._run(list(self.instructions.values()), ctx, with_glossary=True)
         self._record(ctx, evaluations, append=False)
-
-    async def prepare_tools(self, ctx: TurnContext, tools: Sequence[Any]) -> None:
-        await self._score_tools(ctx, tools)
-        self._select_tools(ctx, tools)
 
     async def _run(self, instructions: list[Instruction], ctx: TurnContext, *, with_glossary: bool = False) -> list[Evaluation]:
         candidates = [
@@ -323,11 +314,6 @@ class InstructionSelector:
         # Semantic evidence only admits to the active set; the turn verdict comes from
         # the LLM check / predicate.
         return turn + [Evaluation(e.instruction, e.relevant, e.score, e.reasoning, "active:" + e.source) for e in admitted]
-
-    async def _score_tools(self, ctx: TurnContext, tools: Sequence[Any]) -> None:
-        cumulative = render_conversation(ctx.messages, ctx.summary)
-        last = ctx.user_messages()[-1][0] if ctx.user_messages() else ""
-        ctx.tool_scores = await score_tools(self._llm, tools, [q for q in dict.fromkeys([cumulative, last]) if q])
 
     async def _load_glossary(self, ctx: TurnContext) -> None:
         session_terms = dict(ctx.session.get("terms", {}))
@@ -424,30 +410,34 @@ class InstructionSelector:
         )
 
     # ── tools ───────────────────────────────────────────────────────────────
-    def _select_tools(self, ctx: TurnContext, tools: Sequence[Any]) -> None:
-        names = {t.name for t in tools}
-        granted_by_blocked = {n for iid in ctx.blocked for n in self.instructions[iid].tools} if ctx.blocked else set()
-        granted_elsewhere = {n for i in self.instructions.values() if i.id not in ctx.blocked for n in i.tools}
-        names -= granted_by_blocked - granted_elsewhere
+    def in_play(self, ctx: TurnContext) -> set[str]:
+        """Instructions in the prompt this step: this turn's selection, the session's
+        active set, LOW importance and bare cross-referential ones, minus blocked.
+        Exact ones (variable checks, similarity: Condition boxes) count only when they
+        hold this turn, never from an earlier turn."""
+        matched = {e.instruction.id for e in ctx.matched}
+        return {
+            i.id for i in self.instructions.values()
+            if i.id not in ctx.blocked and (
+                i.id in matched
+                or (not i.exact and (i.id in ctx.active_set or i.importance == Importance.LOW or self.always_in_prompt(i))))
+        }
 
-        def ranked(ids):
-            return sorted(dict.fromkeys(i for i in ids if i in names), key=lambda n: (-ctx.tool_scores.get(n, 0.0), n))
-
-        turn = ranked(n for e in ctx.matched for n in e.instruction.tools)
-        session = ranked(n for iid in sorted(ctx.active_set) if iid in self.instructions for n in self.instructions[iid].tools)
-        rest = ranked(names)
-        limit = self._s.max_tools or len(names)
-        selected: list[str] = []
-        for bucket in (turn, session, rest):
-            for n in bucket:
-                if len(selected) < limit and n not in selected:
-                    selected.append(n)
-        ctx.available_tools = selected
-        events.stage("tools.selected", turn_tools=turn, available=selected,
-                     scores={k: round(v, 3) for k, v in sorted(ctx.tool_scores.items(), key=lambda kv: -kv[1])})
+    def select_tools(self, ctx: TurnContext, names: Sequence[str]) -> None:
+        """`names`: the tools this step may offer, in the agent's order (a ToolGateMiddleware
+        may already have closed some). One connected to instructions stays only while one
+        of them is in play ("Only in: <section>"); the others are always kept."""
+        playing = self.in_play(ctx)
+        owners: dict[str, list[str]] = {}
+        for i in self.instructions.values():
+            for n in i.tools:
+                owners.setdefault(n, []).append(i.id)
+        ctx.available_tools = [n for n in names if n not in owners or playing.intersection(owners[n])]
+        closed = {n: owners[n] for n in names if n not in ctx.available_tools}
+        events.stage("tools.selected", available=ctx.available_tools, closed_by_section=closed)
 
     # ── update: after a tool step ───────────────────────────────────────────
-    async def update(self, ctx: TurnContext, tools: Sequence[Any]) -> None:
+    async def update(self, ctx: TurnContext) -> None:
         executed = set(ctx.executed_tools) - ctx.rechecked_after
         ctx.rechecked_after |= executed
         matched_ids = {e.instruction.id for e in ctx.matched}
@@ -480,7 +470,6 @@ class InstructionSelector:
             for tid in self._glossary.lexical(out):
                 ctx.terms.setdefault(tid, len(ctx.user_messages()))
         ctx.tool_outputs.clear()
-        self._select_tools(ctx, tools)
 
     # ── post-turn: prune the active set ──────────────────────────────────────
     def prune(self, ctx: TurnContext) -> None:

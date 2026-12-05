@@ -272,7 +272,16 @@ function ConditionNode(p) {
   </Shell>
 }
 
-export const TOOL_KINDS = { mock: 'Mock responses', http: 'HTTP request', python: 'Python code', mcp: 'MCP server', knowledge: 'Knowledge search' }
+// A tool's "Offered" setting (gate); nothing shown when it is always offered.
+function GateLine({ gate }) {
+  const g = gate || {}
+  if (g.mode === 'ai') return <Line k="Offered if AI">“{clip(g.condition, 80)}”</Line>
+  if (g.mode === 'similarity') return <Line k="Offered if like">“{clip((g.examples || []).filter(Boolean).join(' · '), 80) || '—'}”</Line>
+  if (g.mode === 'expression') return <Line k="Offered when">{g.conditions?.length ? <b>{describeRows(g.conditions, g.match)}</b> : <code>{clip(g.expression, 60) || 'always'}</code>}</Line>
+  return null
+}
+
+export const TOOL_KINDS ={ mock: 'Mock responses', http: 'HTTP request', python: 'Python code', mcp: 'MCP server', knowledge: 'Knowledge search' }
 
 function ToolNode(p) {
   const d = p.data
@@ -290,6 +299,7 @@ function ToolNode(p) {
     {kind === 'http' && <Line k={d.http?.method || 'POST'}><code>{clip(d.http?.url, 48) || '—'}</code></Line>}
     {kind === 'mcp' && <Line k="Calls"><code>{d.mcp_tool || d.name}</code> <span className="muted">on {clip(d.server?.transport === 'stdio' ? d.server?.command : d.server?.url, 36) || '—'}</span></Line>}
     {updates.length > 0 && <Line k="Updates">{updates.map((v) => <span key={v} className="pill">{v}</span>)}</Line>}
+    <GateLine gate={d.gate} />
     {d.consequential && <span className="tag hi">asks before running</span>}
   </Shell>
 }
@@ -415,7 +425,9 @@ export function scopeOf(node, nodes, edges) {
     }
     case 'tool': {
       const by = linked.filter((n) => RULES.includes(n.type))
-      return by.length ? { text: `Offered with: ${list(by)}` } : { text: '🌐 Always available' }
+      const gated = (node.data.gate?.mode || 'always') !== 'always'
+      if (by.length) return { text: `${gated ? '🔒 ' : ''}Offered with: ${list(by)}` }
+      return gated ? { text: '🔒 Offered only while its gate is open' } : { text: '🌐 Always available' }
     }
     case 'glossary': return { text: '🌐 Relevant terms are added each turn' }
     case 'context_value': return { text: '🌐 Shown to the agent every turn' }

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import threading
 import time
+from pathlib import Path
 
 from fastapi.testclient import TestClient
 from langgraph.checkpoint.memory import InMemorySaver
@@ -106,3 +107,19 @@ def test_c8_c9_api_delete_and_model_errors(fake_models):
         client.put(f"/api/projects/{pid}", json={**doc, "updated_at": 0})
         assert client.get(f"/api/v1/agents/{pid}/conversations/{cid}").status_code == 404  # old conversation gone
         client.delete(f"/api/projects/{pid}")
+
+
+def test_write_json_retries_when_windows_denies_the_replace(tmp_path, monkeypatch):
+    real = Path.replace
+    failures = {"left": 2}
+
+    def flaky(self, target):
+        if failures["left"]:
+            failures["left"] -= 1
+            raise PermissionError(5, "Access is denied")
+        return real(self, target)
+
+    monkeypatch.setattr(Path, "replace", flaky)
+    storage.write_json(tmp_path / "x.json", {"a": 1})
+    assert storage.read_json(tmp_path / "x.json") == {"a": 1}
+    assert failures["left"] == 0

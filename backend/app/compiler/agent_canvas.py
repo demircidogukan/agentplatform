@@ -18,8 +18,7 @@ from typing import Any
 
 from langchain_core.tools import BaseTool
 
-from instruction_engine import ContextValue, GlossaryTerm, Importance, Instruction, Link
-from instruction_engine.definitions import Similarity
+from instruction_engine import ContextValue, GlossaryTerm, Importance, Instruction, Link, Similarity, ToolGate
 
 from ..schema import (
     AGENT_NODE_TYPES,
@@ -46,6 +45,7 @@ class AgentBehavior:
     context_values: list[ContextValue] = field(default_factory=list)
     tools: list[BaseTool] = field(default_factory=list)
     consequential: list[str] = field(default_factory=list)
+    tool_gates: list[ToolGate] = field(default_factory=list)  # tools not always offered
     # node id → what the engine calls it (instructions use the node id)
     node_of_tool: dict[str, str] = field(default_factory=dict)
 
@@ -70,6 +70,25 @@ def _context_value(cv: ContextValueData) -> ContextValue:
         return render(cv.value, base_context(ctx.vars))
 
     return ContextValue(name=cv.name, value=value, description=cv.description or None)
+
+
+def _tool_gate(d: ToolData) -> ToolGate | None:
+    """The tool box's "Offered" setting → a ToolGate (None = always offered)."""
+    g = d.gate
+    if g.mode == "expression" and g.expression.strip():
+        expression = g.expression
+
+        def check(variables: dict[str, Any]) -> bool:
+            return bool(evaluate(expression, base_context(variables)))
+
+        return ToolGate(d.name, "predicate", predicate=check)
+    if g.mode == "ai" and g.condition.strip():
+        return ToolGate(d.name, "ai", condition=g.condition.strip())
+    if g.mode == "similarity":
+        examples = tuple(s.strip() for s in g.examples if s.strip())
+        if examples:
+            return ToolGate(d.name, "similarity", similar=Similarity(examples, g.threshold))
+    return None
 
 
 def build_behavior(canvas: Canvas, var_types: dict[str, str], project_id: str = "") -> AgentBehavior:
@@ -111,6 +130,8 @@ def build_behavior(canvas: Canvas, var_types: dict[str, str], project_id: str = 
             tools_by_node[n.id] = d
             out.tools.append(build_tool(d, var_types, project_id))
             out.node_of_tool[d.name] = n.id
+            if (gate := _tool_gate(d)) is not None:
+                out.tool_gates.append(gate)
             if d.consequential:
                 out.consequential.append(d.name)
         elif n.type == "glossary":
@@ -133,7 +154,9 @@ def build_behavior(canvas: Canvas, var_types: dict[str, str], project_id: str = 
         meaning = edge_meaning(a.type, b.type)
         if meaning == "uses":
             rule, tool = (a, b) if a.type in RULE_TYPES else (b, a)
-            if rule.id in by_id and tool.id in tools_by_node:
+            # Only a tool offered "in sections" follows its sections; with a check of its
+            # own (variables, AI, similarity) its connections are ignored (validator warns).
+            if rule.id in by_id and tool.id in tools_by_node and tools_by_node[tool.id].gate.mode in ("always", "section"):
                 by_id[rule.id].tools.append(tools_by_node[tool.id].name)
         elif meaning == "only_when":
             cond, rule = (a, b) if a.type == "condition" else (b, a)
