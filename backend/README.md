@@ -35,6 +35,15 @@ uv pip install --python .venv -r requirements-dev.txt
 ```
 instruction_engine/   per-turn instruction selection + checks (LangChain AgentMiddleware)
 app/
+  main.py             app setup: env, lifespan (runtime, conversations, tests), CORS, routers
+  api/                HTTP routes, one APIRouter per area; deps.py = shared lookups
+    projects.py       CRUD, validate, API page, tool contract downloads
+    models.py         shared model list + keys
+    knowledge.py      knowledge bases (Qdrant)
+    tools.py          MCP discovery, trying a Python tool
+    chat.py           /api/v1/agents/{id}/chat (JSON or SSE) + conversation history
+    request_log.py    request log
+    scenarios.py      scenario test suite + runs
   schema.py           project document: flow canvas, model profiles, typed box data
   templating.py       Jinja (state, args, today…; normalize, digits, add_days, to_date)
   compiler/

@@ -146,10 +146,11 @@ Explicitly **not** proposed: rewrites, TypeScript migration, new frameworks, a f
 - Step 2: C5–C9 fixed. Deviation: the request-log write still runs synchronously when the turn ends (one small INSERT on a single WAL connection). Moving it to a thread would risk losing the log row when a stream is cancelled.
 - Every new regression test was checked to fail on the original code.
 - Step 3: `parlant_middleware/` deleted (nothing imported it; history stays in git). `backend/instruction_engine/README.md` written: files, one turn step by step, state keys, failure policy.
+- Step 4: `main.py` (455 lines) split into `app/api/` (one `APIRouter` per area + `deps.py`); `main.py` keeps only setup (50 lines). Verified: the same 30 routes (method, path, name) and a byte-identical OpenAPI schema before and after; tests pass; read-only GET smoke test of every area against real data, no server errors. Deviation: handler logic was **not** moved into service modules (pure move, no behaviour change); that can be a later, separate step if wanted.
 
 ## 4. Decisions
 
 1. **`parlant_middleware/`** — decided: delete. Done.
 2. **Dev tooling** — `pytest` and `ruff` added as dev-only dependencies. ESLint for the frontend: still open.
 3. **Deployment model** — decided: local, single user for now. S1 (security hardening, Step 8) stays low priority; revisit before any network exposure.
-4. **Scope** — Steps 0–3 done; later steps one at a time with approval.
+4. **Scope** — Steps 0–4 done; later steps one at a time with approval.
