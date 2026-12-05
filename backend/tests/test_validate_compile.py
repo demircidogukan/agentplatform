@@ -72,6 +72,7 @@ def test_non_interactive_project_rejects_replies():
 
 
 def test_edge_meaning():
+    # "Offered in sections" is stored as these edges (and old projects have them).
     assert edge_meaning("instruction", "tool") == "uses"
     assert edge_meaning("tool", "condition") == "uses"
     assert edge_meaning("condition", "instruction") == "only_when"
@@ -100,7 +101,7 @@ def test_build_behavior_links_tools_and_conditions():
     assert ids == {"i1", "i2", "c1"}
     assert {(link.kind, link.source, link.target) for link in b.links} == {("triggers", "i1", "i2"), ("requires", "i2", "c1")}
     by_id = {i.id: i for i in b.instructions}
-    assert by_id["i2"].tools == ["refund"]
+    assert by_id["i2"].tools == ["refund"]  # gate "always" + a connection = in sections
     assert by_id["c1"].recheck_after_tools == ["refund"]  # the tool writes a variable
     assert b.consequential == ["refund"]
     assert b.terms[0].synonyms == ["fast", "hızlı"]
@@ -134,3 +135,13 @@ def test_graph_shape(tmp_path):
     names = set(graph.get_graph().nodes)
     assert {"state", "count", "route", "ask", "ask" + WAIT, "response",
             f"hello{ROW}r1", f"bye{ROW}r2"} <= names
+
+
+def test_tool_with_its_own_gate_ignores_its_sections():
+    canvas = Canvas.model_validate({"nodes": [
+        node("i", "instruction", when="", then="offer a refund"),
+        node("t", "tool", name="refund", kind="mock", gate={"mode": "expression", "expression": "state.vip"}),
+    ], "edges": [edge("i", "t")]})
+    b = build_behavior(canvas, {"vip": "boolean"})
+    assert b.instructions[0].tools == []
+    assert [g.tool for g in b.tool_gates] == ["refund"]

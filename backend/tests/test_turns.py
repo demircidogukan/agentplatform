@@ -28,7 +28,7 @@ def bank_canvas() -> dict:
              cases=[{"label": "ok", "when": "args.last4 == '4417'", "output": '{"blocked": "{{ args.last4 }}"}',
                      "set_state": [{"variable": "blocked", "action": "set", "input": True}]},
                     {"label": "unknown", "output": '{"error": "no such card"}'}]),
-    ], "edges": [edge("i_block", "t_block")]}
+    ], "edges": []}
 
 
 async def test_agent_turn_with_tool_call_updates_state(fake_models):
