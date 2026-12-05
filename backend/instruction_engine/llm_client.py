@@ -112,7 +112,11 @@ class LLMClient:
         self._mode_cache: dict[tuple[str, str], str] = {}
 
     def _endpoint(self, route: Route) -> tuple[str, str | None]:
-        return (route.base_url or self.base_url).rstrip("/"), route.api_key or self.api_key
+        """A route that names its own server uses only its own key: the client's key
+        belongs to the client's server and must not be sent anywhere else."""
+        if route.base_url:
+            return route.base_url.rstrip("/"), route.api_key
+        return self.base_url, route.api_key or self.api_key
 
     @staticmethod
     def _headers(key: str | None) -> dict[str, str]:

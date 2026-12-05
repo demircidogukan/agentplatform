@@ -17,6 +17,7 @@ Metadata: data/kbs/<project>.json. Vectors: Qdrant at QDRANT_URL (default localh
 
 from __future__ import annotations
 
+import asyncio
 import csv
 import io
 import json
@@ -29,6 +30,8 @@ from datetime import datetime
 from typing import Any
 
 import httpx
+
+from instruction_engine import LLMClient, ModelRoutes, Route
 
 from . import migrations, storage
 from .runtime.models import Models
@@ -89,16 +92,14 @@ def _target(kb: dict, models: Models | None = None) -> dict:
     return {"url": (route.base_url or "").rstrip("/"), "model": route.model, "key": route.api_key, "id": model_id}
 
 
-def embed(texts: list[str], target: dict) -> list[list[float]]:
-    headers = {"Authorization": f"Bearer {target['key']}"} if target.get("key") else {}
-    vectors: list[list[float]] = []
-    for i in range(0, len(texts), 64):
-        r = httpx.post(f"{target['url']}/embeddings", headers=headers,
-                       json={"model": target["model"], "input": texts[i:i + 64]}, timeout=60)
-        if r.status_code >= 400:
-            raise KnowledgeError(f"Embedding request failed ({r.status_code}) at {target['url']}: {r.text[:200]}")
-        vectors += [d["embedding"] for d in sorted(r.json()["data"], key=lambda d: d["index"])]
-    return vectors
+async def embed(texts: list[str], target: dict) -> list[list[float]]:
+    """Through the engine's embedding client (one HTTP pool, retries on 429/5xx)."""
+    route = Route(model=target["model"], base_url=target["url"], api_key=target.get("key"))
+    try:
+        return await LLMClient(ModelRoutes(embedding=route)).embed(texts, route_name="knowledge")
+    except httpx.HTTPStatusError as exc:
+        r = exc.response
+        raise KnowledgeError(f"Embedding request failed ({r.status_code}) at {target['url']}: {r.text[:200]}") from exc
 
 
 def _signature(target: dict) -> str:
@@ -268,18 +269,23 @@ def _field_type(values: list[Any]) -> str:
     return "text"
 
 
-def import_records(project_id: str, kb_id: str, records: list[dict], mode: str) -> dict:
-    from qdrant_client import models
-
-    schema = {"text": models.PayloadSchemaType.KEYWORD, "integer": models.PayloadSchemaType.INTEGER,
-              "number": models.PayloadSchemaType.FLOAT, "boolean": models.PayloadSchemaType.BOOL}
+async def import_records(project_id: str, kb_id: str, records: list[dict], mode: str) -> dict:
     # The embedding and Qdrant work runs unlocked on a copy; only the fields an import
     # changes are merged back at the end, so edits made meanwhile are kept.
     kb = next(k for k in list_kbs(project_id) if k["id"] == kb_id)
     target = _target(kb)
+    vectors = await embed([f"{r['question']}\n{r['answer']}" for r in records], target)
+    return await asyncio.to_thread(_store, project_id, kb_id, kb, records, vectors, _signature(target), mode)
+
+
+def _store(project_id: str, kb_id: str, kb: dict, records: list[dict], vectors: list[list[float]],
+           sig: str, mode: str) -> dict:
+    """The Qdrant part of an import (blocking client), then the merge into kbs.json."""
+    from qdrant_client import models
+
+    schema = {"text": models.PayloadSchemaType.KEYWORD, "integer": models.PayloadSchemaType.INTEGER,
+              "number": models.PayloadSchemaType.FLOAT, "boolean": models.PayloadSchemaType.BOOL}
     qc = client()
-    vectors = embed([f"{r['question']}\n{r['answer']}" for r in records], target)
-    sig = _signature(target)
     exists = qc.collection_exists(kb["collection"])
     if mode != "replace" and exists and kb.get("embedding") and kb["embedding"] != sig:
         raise KnowledgeError("This knowledge base was built with a different embedding model. Import with 'Replace all records'.")
@@ -364,18 +370,18 @@ def build_filter(filters: list[dict], fields: dict):
     return models.Filter(must=must or None, must_not=must_not or None)
 
 
-def search(kb: dict, query: str, filters: list[dict], top_k: int = 3, threshold: float = 0.3,
-           models: Models | None = None) -> list[dict]:
+async def search(kb: dict, query: str, filters: list[dict], top_k: int = 3, threshold: float = 0.3,
+                 models: Models | None = None) -> list[dict]:
     target = _target(kb, models)
     qc = client()
-    if not qc.collection_exists(kb["collection"]):
+    if not await asyncio.to_thread(qc.collection_exists, kb["collection"]):
         return []
     if kb.get("embedding") and kb["embedding"] != _signature(target):
         raise KnowledgeError(f"'{kb['name']}' was imported with another embedding model; import it again.")
-    vec = embed([query], target)[0]
-    res = qc.query_points(kb["collection"], query=vec, limit=int(top_k or 3),
-                          query_filter=build_filter(filters, kb.get("fields", {})),
-                          score_threshold=float(threshold or 0), with_payload=True)
+    vec = (await embed([query], target))[0]
+    res = await asyncio.to_thread(qc.query_points, kb["collection"], query=vec, limit=int(top_k or 3),
+                                  query_filter=build_filter(filters, kb.get("fields", {})),
+                                  score_threshold=float(threshold or 0), with_payload=True)
     out = []
     for pt in res.points:
         payload = dict(pt.payload or {})

@@ -64,10 +64,10 @@ class KbImport(BaseModel):
 
 
 @router.post("/api/projects/{project_id}/kbs/{kb_id}/import")
-def import_kb(project_id: str, kb_id: str, body: KbImport) -> dict:
+async def import_kb(project_id: str, kb_id: str, body: KbImport) -> dict:
     try:
         records = knowledge.parse_file(body.filename, body.content)
-        return knowledge.import_records(project_id, kb_id, records, body.mode)
+        return await knowledge.import_records(project_id, kb_id, records, body.mode)
     except knowledge.KnowledgeError as exc:
         raise HTTPException(400, str(exc))
     except StopIteration:
@@ -94,10 +94,10 @@ class KbSearch(BaseModel):
 
 
 @router.post("/api/projects/{project_id}/kbs/{kb_id}/search")
-def search_kb(project_id: str, kb_id: str, body: KbSearch) -> dict:
+async def search_kb(project_id: str, kb_id: str, body: KbSearch) -> dict:
     try:
         kb = knowledge.get_kb(project_id, kb_id)
-        return {"results": knowledge.search(kb, body.query, body.filters, body.top_k, body.threshold)}
+        return {"results": await knowledge.search(kb, body.query, body.filters, body.top_k, body.threshold)}
     except KeyError:
         raise HTTPException(404, "Knowledge base not found")
     except knowledge.KnowledgeError as exc:

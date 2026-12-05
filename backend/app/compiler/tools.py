@@ -258,7 +258,7 @@ async def search_knowledge(project_id: str, data: ToolData, query: str, current:
     ctx = base_context(current, query=query, args={"query": query})
     filters = [{"field": f.field, "op": f.op, "value": render(f.value, ctx)} for f in data.filters]
     started = time.perf_counter()
-    found = await asyncio.to_thread(knowledge.search, kb, query, filters, data.top_k, data.threshold)
+    found = await knowledge.search(kb, query, filters, data.top_k, data.threshold)
     events.emit("knowledge", kb=kb["name"], query=query, results=len(found), ms=round((time.perf_counter() - started) * 1000))
     return {"results": found} if found else {"results": [], "note": "Nothing relevant found."}
 
