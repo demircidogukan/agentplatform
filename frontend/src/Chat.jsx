@@ -158,7 +158,7 @@ export default function Chat({ project, variables, setVariables, titleOf, before
           setWaiting(ev.waiting || null)
           setChanges(ev.var_changes || {})
           patch((xs) => {
-            // Drafts a later step replaced (e.g. a reply the checker sent back) disappear.
+            // Drafts a later step replaced (e.g. a suppressed progress message) disappear.
             const final = new Set(ev.messages.filter((m) => m.role === 'assistant').map((m) => m.text))
             xs = xs.filter((x) => !x.draft || final.has(x.text)).map((x) => (x.draft ? { ...x, draft: false } : x))
             const shown = new Set(xs.filter((x) => x.kind === 'assistant' || x.kind === 'progress').map((x) => x.text))

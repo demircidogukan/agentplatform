@@ -111,7 +111,7 @@ export const KINDS = [
   { id: 'chat', title: 'LLM', badge: 'LLM', model: 'anthropic/claude-haiku-5.5',
     help: 'Any language model: conversation, decisions and background writing (progress messages, summaries, examples).' },
   { id: 'decision', title: 'Decision model', badge: 'decision', model: '~typesafe/jev-latest',
-    help: 'Decides: which instructions apply, reply checks, AI routing, test grading. An LLM or a decision model such as Jev.' },
+    help: 'Decides: which instructions apply, AI routing, test grading. An LLM or a decision model such as Jev.' },
   { id: 'embedding', title: 'Embedding model', badge: 'embedding', model: 'openai/text-embedding-3-small',
     help: 'Powers search: knowledge bases, matching instructions and glossary terms.' },
 ]

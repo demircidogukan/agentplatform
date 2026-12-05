@@ -8,7 +8,7 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
 from .. import storage
-from ..runtime.models import DECISIONS_API_ROLES, ENGINE_ROLES, ROLE_KINDS, builtin_defaults
+from ..runtime.models import DECISIONS_API_ROLES, ENGINE_ROLES, ROLE_KINDS
 from ..schema import ModelProfile
 from .deps import runtime
 
@@ -20,7 +20,7 @@ def _models_view() -> dict:
     return {"models": [m.model_dump(mode="json") for m in storage.load_models()],
             "keys": {k: True for k in keys},  # which models have a key; keys never leave the server
             "server_key": bool(os.environ.get("OPENROUTER_API_KEY")),
-            "roles": list(ENGINE_ROLES), "builtin": builtin_defaults(),
+            "roles": list(ENGINE_ROLES),
             # what each engine role accepts: model kinds (first = the main one), Decisions API models
             "role_rules": {r: {"kinds": list(ROLE_KINDS[r]), "decisions_api": r in DECISIONS_API_ROLES} for r in ENGINE_ROLES}}
 

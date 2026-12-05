@@ -15,6 +15,13 @@
       "kind": "decision",
       "provider": "openrouter",
       "model": "~typesafe/jev-latest"
+    },
+    {
+      "id": "embed-small",
+      "label": "Embeddings (small)",
+      "kind": "embedding",
+      "provider": "openrouter",
+      "model": "openai/text-embedding-3-small"
     }
   ],
   "default_model": "fast",
@@ -150,6 +157,7 @@
           "y": 750
         },
         "data": {
+          "engine_models": {"relevance": "jev", "summarizer": "fast", "enrichment": "fast", "progress": "fast", "embedding": "embed-small"},
           "title": "Card agent",
           "name": "Mavi",
           "description": "You are Mavi Bank's card assistant. The customer's name is {{ state.customer_name }}.",
@@ -350,6 +358,7 @@
           "y": 750
         },
         "data": {
+          "engine_models": {"relevance": "jev", "summarizer": "fast", "enrichment": "fast", "progress": "fast", "embedding": "embed-small"},
           "title": "General agent",
           "name": "Mavi",
           "description": "You are Mavi Bank's assistant. Answer in one or two sentences, in the user's language.",

@@ -2,17 +2,22 @@
 
 from __future__ import annotations
 
+import tempfile
+from pathlib import Path
+
 import pytest
 
 from app.nodes.flow.agent.canvas import build_behavior, edge_meaning
 from app.compiler.build import ROW, WAIT, CompileError, compile_project
 from app.compiler.validate import validate
 from app.runtime.models import Models
-from app.schema import Canvas, ModelProfile
-from tests.conftest import edge, node, project, simple_agent_project
+from app.schema import Canvas, EngineModels, ModelProfile
+from tests.conftest import ENGINE_MODELS, edge, node, project, simple_agent_project
 
 MODELS = Models([ModelProfile(id="m", model="test/model"),
-                 ModelProfile(id="jev", kind="decision", model="~typesafe/jev-latest")], {"m": "k", "jev": "k"})
+                 ModelProfile(id="e", kind="embedding", model="test/embed"),
+                 ModelProfile(id="jev", kind="decision", model="~typesafe/jev-latest")],
+                {"m": "k", "e": "k", "jev": "k"})
 
 
 def errors(p, models=MODELS) -> list[str]:
@@ -57,6 +62,22 @@ def test_unknown_and_missing_models():
     assert any("was removed" in m for m in errors(p))
     p.flow.nodes[1].data["model"] = None
     assert any("pick a model" in m for m in errors(p))
+
+
+def test_every_engine_role_needs_a_listed_model():
+    p = simple_agent_project("roles")
+    del p.flow.nodes[1].data["engine_models"]["summarizer"]
+    assert any(m.startswith("Summarizer model: pick a model") for m in errors(p))
+    with pytest.raises(CompileError, match="Summarizer model"):
+        compile_project(p, MODELS, Path(tempfile.mkdtemp()))
+
+
+def test_engine_client_uses_only_listed_models():
+    picks = EngineModels(**{**ENGINE_MODELS, "relevance": "jev"})
+    routes = MODELS.engine_client("m", picks).routes
+    used = {routes.batch_relevance} | {getattr(routes, r).model for r in
+                                        ("reply", "relevance", "summarizer", "enrichment", "progress", "embedding")}
+    assert used == {p.model for p in MODELS.profiles.values()}
 
 
 def test_variable_names_and_templates():
@@ -158,3 +179,12 @@ def test_tool_with_its_own_gate_ignores_its_sections():
     b = build_behavior(canvas, {"vip": "boolean"})
     assert b.instructions[0].tools == []
     assert [g.tool for g in b.tool_gates] == ["refund"]
+
+
+def test_projects_saved_with_the_removed_checks_still_load():
+    # "Check replies / tool calls" were removed: old settings are kept as unknown keys and ignored.
+    p = simple_agent_project("oldchecks")
+    p.flow.nodes[1].data.update(check_replies=True, check_tool_calls=True)
+    p.flow.nodes[1].data["engine_models"]["checker"] = "gone"
+    assert errors(p) == []
+    compile_project(p, MODELS, Path(tempfile.mkdtemp()))

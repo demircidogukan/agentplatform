@@ -1,4 +1,4 @@
-"""Model-backed stages outside selection: enrichment, checks, history summary,
+"""Model-backed stages outside selection: enrichment, history summary,
 fallback progress message."""
 
 from __future__ import annotations
@@ -14,7 +14,7 @@ from pydantic import BaseModel
 
 from . import events
 from .llm_client import LLMClient
-from .prompts import check_prompt, cross_reference_prompt, examples_prompt, progress_prompt, summary_prompt
+from .prompts import cross_reference_prompt, examples_prompt, progress_prompt, summary_prompt
 from .definitions import Instruction
 
 
@@ -48,11 +48,6 @@ class ExamplesSchema(BaseModel):
 class CrossReferenceSchema(BaseModel):
     rationale: str
     refers_to_other_instructions: bool
-
-
-class CheckSchema(BaseModel):
-    has_violation: bool
-    correction: str
 
 
 class SummarySchema(BaseModel):
@@ -121,16 +116,6 @@ async def enrich_instructions(
     await asyncio.gather(*(one(i) for i in instructions if not i.exact))
     if path:
         _merge_cache(path, cache)
-
-
-async def check(llm: LLMClient, kind: str, conversation: str, instructions: Sequence[Instruction],
-                subject: str, tools: str = "") -> CheckSchema:
-    """kind "tools": the tool calls about to run; "reply": the draft reply about to be sent."""
-    events.status("processing", "Checking tool calls" if kind == "tools" else "Checking reply")
-    result = await llm.schematic(f"check.{'tool_calls' if kind == 'tools' else 'reply'}", llm.routes.checker, CheckSchema,
-                                 check_prompt(kind, conversation, instructions, subject, tools))
-    events.emit("check", kind=kind, passed=not result.has_violation, notes=result.correction or None)
-    return result
 
 
 async def summarize_history(llm: LLMClient, previous: str | None, conversation: str) -> str:

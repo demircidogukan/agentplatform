@@ -102,7 +102,13 @@ def fake_models(monkeypatch: pytest.MonkeyPatch, chat: ScriptedChatModel) -> Scr
 
 # ── project builders ──────────────────────────────────────────────────────────
 
+# An agent needs a model for every engine role ("m" and "e" are the test profiles).
+ENGINE_MODELS = {"relevance": "m", "summarizer": "m", "enrichment": "m", "progress": "m", "embedding": "e"}
+
+
 def node(id: str, type: str, **data: Any) -> dict:
+    if type == "agent":
+        data.setdefault("engine_models", dict(ENGINE_MODELS))
     return {"id": id, "type": type, "position": {"x": 0, "y": 0}, "data": data}
 
 

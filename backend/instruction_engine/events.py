@@ -15,7 +15,6 @@ Kinds:
   progress_message  {text}                   shown BEFORE tools run
   tool_call         {name, args, id}         right before a tool executes
   tool_result       {name, id, content}
-  check             {kind, passed, notes}    tool-call / reply check verdicts
   message           {text}                   the final reply of a step
   warning           {where, error}           a stage failed open
 """

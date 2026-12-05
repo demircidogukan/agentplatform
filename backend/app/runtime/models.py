@@ -17,13 +17,13 @@ from ..schema import EngineModels, ModelProfile
 # "off" asks for the least reasoning the model allows.
 _REASONING = {"off": "minimal", "low": "low", "medium": "medium", "high": "high"}
 
-ENGINE_ROLES = ("relevance", "checker", "summarizer", "enrichment", "progress", "embedding")
+ENGINE_ROLES = ("relevance", "summarizer", "enrichment", "progress", "embedding")
 
 # Which model kinds fit each use. An LLM ("chat") can also decide.
 CONVERSATION = ("chat",)
 DECISION = ("decision", "chat")
 EMBEDDING = ("embedding",)
-ROLE_KINDS = {"relevance": DECISION, "checker": DECISION, "summarizer": CONVERSATION,
+ROLE_KINDS = {"relevance": DECISION, "summarizer": CONVERSATION,
               "enrichment": CONVERSATION, "progress": CONVERSATION, "embedding": EMBEDDING}
 # Roles that may run a yes/no-only Decisions API model (see ModelProfile.decisions_api).
 DECISIONS_API_ROLES = ("relevance",)
@@ -65,35 +65,32 @@ class Models:
         route = self.route(model_id, what)
         return LLMClient(ModelRoutes(embedding=route))
 
-    def engine_client(self, reply_model: str | None, engine: EngineModels) -> LLMClient:
-        """One client per agent: its reply model plus the engine roles it picked."""
-        defaults = ModelRoutes()
+    def engine_client(self, reply_model: str | None, engine: EngineModels, what: str = "The agent") -> LLMClient:
+        """One client per agent: its reply model plus a model for every engine role. All of
+        them come from the shared list; there are no hidden defaults."""
+        reply = self.route(reply_model, what)
 
-        def pick(model_id: str | None, fallback: Route) -> Route:
-            return self.route(model_id) if model_id else fallback
+        def pick(role: str) -> Route:
+            return self.route(getattr(engine, role), f"{what}, {role} model")
 
         # The relevance decision model: a Decisions model judges all instructions in one
         # request, an LLM judges them one by one.
-        relevance, batch, batch_key = defaults.relevance, defaults.batch_relevance, None
-        if engine.batch_relevance is not None:
-            batch = engine.batch_relevance or None
-        if engine.relevance:
-            chosen = self.route(engine.relevance)
-            if self.get(engine.relevance).decisions_api:
-                batch, batch_key = chosen.model, chosen.api_key
-            else:
-                relevance, batch = chosen, None
+        chosen = pick("relevance")
+        if self.get(engine.relevance).decisions_api:
+            # Reasoning level "max" judges one by one, which a Decisions model can't do.
+            relevance, batch, batch_key = reply, chosen.model, chosen.api_key
+        else:
+            relevance, batch, batch_key = chosen, None, None
 
         routes = ModelRoutes(
-            reply=self.route(reply_model, "The agent") if reply_model else defaults.reply,
+            reply=reply,
             relevance=relevance,
             batch_relevance=batch,
             batch_relevance_key=batch_key,
-            checker=pick(engine.checker, defaults.checker),
-            summarizer=pick(engine.summarizer, defaults.summarizer),
-            enrichment=pick(engine.enrichment, defaults.enrichment),
-            progress=pick(engine.progress, defaults.progress),
-            embedding=pick(engine.embedding, defaults.embedding),
+            summarizer=pick("summarizer"),
+            enrichment=pick("enrichment"),
+            progress=pick("progress"),
+            embedding=pick("embedding"),
         )
         return LLMClient(routes, api_key=os.environ.get("OPENROUTER_API_KEY"))
 
@@ -120,11 +117,3 @@ def route_for(profile: ModelProfile, secrets: dict[str, str]) -> Route:
 
 def chat_model(route: Route) -> Any:
     return build_chat_model(route, stream_usage=True)
-
-
-def builtin_defaults() -> dict[str, str]:
-    """What an engine role uses when the agent leaves it empty (shown in the studio)."""
-    d = ModelRoutes()
-    out = {r: getattr(d, r).model for r in ENGINE_ROLES}
-    out["relevance"] = d.batch_relevance or out["relevance"]  # what decides at normal reasoning levels
-    return out

@@ -1,11 +1,10 @@
-"""InstructionMiddleware: per-turn instruction selection and checks around a LangChain agent.
+"""InstructionMiddleware: per-turn instruction selection around a LangChain agent.
 
     abefore_agent    acknowledged → Thinking → select instructions (predicate / semantic /
                      LLM check + links) + glossary
     abefore_model    after a tool step: re-check tool-gated instructions, fold in
                      tool-returned instructions
-    awrap_model_call system + step prompt, tool catalog, progress message BEFORE tools,
-                     tool-call check / reply check with regeneration, give-up
+    awrap_model_call system + step prompt, tool catalog, progress message BEFORE tools
     awrap_tool_call  tool_call / tool_result events, tool-returned instructions
     aafter_agent     ready, history summary, active-set pruning
 """
@@ -25,13 +24,13 @@ from langgraph.types import Command
 from typing_extensions import NotRequired
 
 from . import events
-from .config import ModelRoutes, ReasoningLevel, Settings
+from .config import ModelRoutes, Settings
 from .definitions import ContextValue, GlossaryTerm, Instruction, Link
 from .llm_client import LLMClient
 from .prefilter import GlossarySelector, SemanticPrefilter
 from .prompts import PROGRESS_NOTES, render_conversation, step_instructions, system_instructions, text_of
 from .selection import InstructionSelector, TurnContext
-from .stages import check, enrich_instructions, fallback_progress_message, summarize_history
+from .stages import enrich_instructions, fallback_progress_message, summarize_history
 from .tool_gate import refuse
 
 _SENTENCE_END = re.compile(r"[.!?…](?=\s|$)")
@@ -208,58 +207,24 @@ class InstructionMiddleware(AgentMiddleware[InstructionState]):
         self.selector.select_tools(ctx, list(tools_by_name))
 
         ctx.steps += 1
-        retries = 0
-        while True:
-            req, decision = self._build_request(request, ctx, tools_by_name)
-            started = time.perf_counter()
-            response = await handler(req)
-            ai = next((m for m in reversed(response.result) if isinstance(m, AIMessage)), None)
-            self._emit_reply_call(ai, started)
-            if ai is None:
-                return response
-
-            if ai.tool_calls and not ctx.giving_up:
-                await self._handle_progress_message(ai, ctx, decision, tools_by_name)
-                if self._needs_tool_check(ctx):
-                    verdict = await check(
-                        self.llm, "tools", render_conversation(ctx.messages, ctx.summary),
-                        [e.instruction for e in ctx.matched],
-                        "\n".join(f"{c['name']}({c['args']})" for c in ai.tool_calls),
-                    )
-                    if verdict.has_violation and retries < self.settings.max_check_retries:
-                        ctx.step_notes = verdict.correction
-                        retries += 1
-                        continue
-                ctx.step_notes = None
-                events.status("processing", "Running tools")
-                return response
-
-            text = text_of(ai).strip()
-            if (
-                text
-                and not ctx.giving_up
-                and ctx.reasoning_level != ReasoningLevel.MIN
-                and (ctx.check_reply or self.settings.check_reply)
-            ):
-                verdict = await check(self.llm, "reply", render_conversation(ctx.messages, ctx.summary),
-                                      [e.instruction for e in ctx.matched], text)
-                if verdict.has_violation:
-                    if retries < self.settings.max_check_retries:
-                        ctx.step_notes = verdict.correction
-                        retries += 1
-                        continue
-                    # retries exhausted → give up: one last message, no tools, no check
-                    ctx.giving_up = True
-                    ctx.directives.append(
-                        "Your previous drafts were repeatedly rejected by the instruction check. Briefly apologize "
-                        "and tell the user you can't complete this right now; do not promise or claim anything."
-                    )
-                    continue
-            ctx.step_notes = None
-            if text:
-                events.emit("message", text=text)
-                ctx.last_visible_at = time.monotonic()
+        req, decision = self._build_request(request, ctx, tools_by_name)
+        started = time.perf_counter()
+        response = await handler(req)
+        ai = next((m for m in reversed(response.result) if isinstance(m, AIMessage)), None)
+        self._emit_reply_call(ai, started)
+        if ai is None:
             return response
+
+        if ai.tool_calls and not ctx.giving_up:
+            await self._handle_progress_message(ai, ctx, decision, tools_by_name)
+            events.status("processing", "Running tools")
+            return response
+
+        text = text_of(ai).strip()
+        if text:
+            events.emit("message", text=text)
+            ctx.last_visible_at = time.monotonic()
+        return response
 
     def _build_request(self, request: ModelRequest, ctx: TurnContext,
                        tools_by_name: dict[str, Any]) -> tuple[ModelRequest, str | None]:
@@ -317,7 +282,6 @@ class InstructionMiddleware(AgentMiddleware[InstructionState]):
             overridden=[] if ctx.giving_up else ctx.overridden,
             fresh_terms=fresh_terms,
             progress_note=note,
-            step_notes=ctx.step_notes,
             directives=ctx.directives,
         )
         if request.system_message is not None and text_of(request.system_message).strip():
@@ -325,7 +289,7 @@ class InstructionMiddleware(AgentMiddleware[InstructionState]):
 
         tools = [] if ctx.giving_up else [tools_by_name[n] for n in ctx.available_tools if n in tools_by_name]
         events.stage("reply.step", step=ctx.steps, tools=[_tool_name(t) for t in tools],
-                     selected=[e.instruction.id for e in ctx.matched], progress=decision, retry_note=bool(ctx.step_notes))
+                     selected=[e.instruction.id for e in ctx.matched], progress=decision)
         return request.override(
             system_message=SystemMessage(content=[{"type": "text", "text": system}, {"type": "text", "text": step}]),
             tools=tools,
@@ -391,11 +355,6 @@ class InstructionMiddleware(AgentMiddleware[InstructionState]):
             return
         events.emit("progress_message", text=text, before_tools=[c["name"] for c in ai.tool_calls])
         ctx.last_visible_at = time.monotonic()
-
-    def _needs_tool_check(self, ctx: TurnContext) -> bool:
-        if ctx.reasoning_level == ReasoningLevel.MIN:
-            return False
-        return ctx.check_tool_calls or self.settings.check_tool_calls
 
     # ── 4. wrap_tool_call ─────────────────────────────────────────────────
     async def awrap_tool_call(self, request: ToolCallRequest,

@@ -29,17 +29,8 @@ class AgentData(Loose):
     reasoning_level: Literal["min", "low", "medium", "high", "max"] = "medium"
     max_steps: int = 10
     progress_messages: Literal["encourage", "discourage", "passthrough"] = "encourage"
-    check_replies: bool = False
-    check_tool_calls: bool = False
     stream: bool = True  # send the reply token by token (interactive projects only)
     canvas: Canvas = Field(default_factory=Canvas)
-
-
-def agent_streams(data: AgentData) -> bool:
-    """A checked reply is not streamed: the user would see drafts the check rejects."""
-    checked = data.check_replies or any(
-        n.type == "instruction" and n.data.get("check_reply") for n in data.canvas.nodes)
-    return data.stream and not checked
 
 
 class AgentNode(FlowNode):
@@ -52,9 +43,9 @@ class AgentNode(FlowNode):
         behavior = build_behavior(data.canvas, b.var_types, b.project.id)
         model = b.models.chat(data.model, f"Agent '{data.title or node.id}'")
         interactive = b.project.interactive
-        if interactive and agent_streams(data):
+        if interactive and data.stream:
             model.tags = ["chat", f"node:{node.id}"]
-        engine_llm = b.models.engine_client(data.model, data.engine_models)
+        engine_llm = b.models.engine_client(data.model, data.engine_models, f"Agent '{data.title or node.id}'")
         description_template = data.description
 
         def describe(ctx: Any) -> str:
@@ -71,8 +62,6 @@ class AgentNode(FlowNode):
                 reasoning_level=ReasoningLevel[data.reasoning_level.upper()],
                 max_steps=data.max_steps,
                 progress_mode=data.progress_messages if interactive else "discourage",
-                check_reply=data.check_replies,
-                check_tool_calls=data.check_tool_calls,
             ),
             llm=engine_llm,
             enrichment_cache_path=str(b.runtime_dir / "enrichment.json"),
@@ -132,7 +121,7 @@ class AgentNode(FlowNode):
         v.check_model(data.model, node_id, "Conversation model")
         for role in ENGINE_ROLES:
             v.check_model(getattr(data.engine_models, role), node_id, f"{role.title()} model",
-                          kinds=ROLE_KINDS[role], required=False, decisions_api=role in DECISIONS_API_ROLES)
+                          kinds=ROLE_KINDS[role], decisions_api=role in DECISIONS_API_ROLES)
         if (msg := check_syntax(data.description)):
             v.err(f"Description: {msg}", node_id)
         if (msg := check_syntax(data.prompt)):

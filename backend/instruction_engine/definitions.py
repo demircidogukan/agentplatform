@@ -43,8 +43,6 @@ class Instruction:
     non_trigger_examples: list[str] = field(default_factory=list)
     tags: set[str] = field(default_factory=set)
     reasoning_level: ReasoningLevel | None = None  # raises the turn's level when selected
-    check_reply: bool = False
-    check_tool_calls: bool = False
     refers_to_other_instructions: bool | None = None  # filled by enrichment
     # Deterministic selection: gets the TurnContext, returns True/False.
     # Authoritative when present (no model is asked).

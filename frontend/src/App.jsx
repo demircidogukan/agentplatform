@@ -55,7 +55,7 @@ function Studio() {
   useEffect(() => { setTab('editor') }, [selected])
   const [fitPending, setFitPending] = useState(false)
   const [view, setView] = useState('flow')        // flow | tests | api | requests
-  const [catalog, setCatalog] = useState({ models: [], keys: {}, builtin: {} })  // the studio's model list
+  const [catalog, setCatalog] = useState({ models: [], keys: {} })  // the studio's model list
   const [kbs, setKbs] = useState([])
   const [showConv, setShowConv] = useState(null)  // conversation to open on the Requests page
   const [onList, setOnList] = useState(true)      // the project list (the start page) instead of the editor

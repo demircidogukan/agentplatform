@@ -122,7 +122,6 @@ def step_instructions(
     overridden: Sequence[Instruction],
     fresh_terms: Sequence[GlossaryTerm],
     progress_note: str | None,
-    step_notes: str | None,
     directives: Sequence[str],
 ) -> str:
     out = []
@@ -146,10 +145,6 @@ def step_instructions(
         out.append("# DIRECTIVES FOR THIS RESPONSE\n" + "\n".join(f"- {d}" for d in directives))
     if progress_note:
         out.append(progress_note)
-    if step_notes:
-        out.append(
-            "# CHECKER NOTE\nYour previous attempt at this step was rejected. Correct course:\n" + step_notes
-        )
     out.append(REMINDER)
     return "\n\n".join(out)
 
@@ -231,46 +226,6 @@ def decision_question(instruction: Instruction, extra: str = "") -> dict[str, An
             if instruction.non_trigger_examples else "The instruction does not govern the conversation as it now stands.",
         }
     return q
-
-
-# ── Checks (route: checker) ────────────────────────────────────────────────
-
-UNSUPPORTED_ACTION_CLAIMS = (
-    "Unsupported action claims are always a breach: if the message states or implies an action was performed "
-    "(order cancelled, email sent, record updated...), it MUST be backed by an actual successful tool result "
-    "in the conversation or staged events."
-)
-
-
-def check_prompt(kind: str, conversation: str, instructions: Sequence[Instruction], subject: str, tools: str = "") -> str:
-    instructions_text = "\n".join(f"- [{r.id}] {r.one_line()}" for r in instructions) or "(none)"
-    if kind == "tools":
-        task = (
-            "Review the tool calls the agent is about to make. Check that each call is warranted by the "
-            "conversation and the instructions, that argument values come from what the user explicitly "
-            "provided for that purpose (never guessed)."
-        )
-    else:
-        task = (
-            "Review the draft message the agent is about to send. Check it against the instructions that apply "
-            "this turn and the platform principles (concise, one step, no invented facts or services, no exposed "
-            "internals, same language as the user). " + UNSUPPORTED_ACTION_CLAIMS
-        )
-    return f"""\
-{task}
-
-# INSTRUCTIONS THAT APPLY THIS TURN
-{instructions_text}
-{tools}
-# CONVERSATION
-{conversation}
-
-# UNDER REVIEW
-{subject}
-
-Set `has_violation` to true only for a real breach. If true, write `correction`: \
-a short, concrete note to the agent on what to do instead (it will regenerate this step with it). \
-Otherwise set `correction` to an empty string."""
 
 
 # ── Enrichment (route: enrichment) ─────────────────────────────────────────────

@@ -1,8 +1,7 @@
 # instruction_engine
 
 A LangChain `AgentMiddleware` (`InstructionMiddleware`) that, on every turn of an
-agent, decides which business instructions apply, which tools to offer, and
-optionally checks tool calls and replies against those instructions.
+agent, decides which business instructions apply and which tools to offer.
 
 The app uses it in `app/compiler/build.py` (one middleware per Agent node) and
 `app/nodes/flow/agent/canvas.py` (turns the canvas into `Instruction`, `Link`,
@@ -14,10 +13,10 @@ The app uses it in `app/compiler/build.py` (one middleware per Agent node) and
 |---|---|
 | `definitions.py` | Data types: `Instruction` ("when X, then Y"), `Link` (triggers / requires / blocks / overrides), `GlossaryTerm`, `ContextValue`, `Similarity`, `Evaluation`. |
 | `config.py` | `ModelRoutes` (which model each pipeline stage uses), `Settings` (thresholds), `ReasoningLevel`, `Importance`. |
-| `middleware.py` | `InstructionMiddleware`: the agent hooks below, prompt assembly, checks, progress messages, history summary. |
+| `middleware.py` | `InstructionMiddleware`: the agent hooks below, prompt assembly, progress messages, history summary. |
 | `selection.py` | `InstructionSelector` and `TurnContext`: choosing instructions, resolving links, choosing tools, pruning the active set. |
 | `prefilter.py` | Embedding-based recall: `SemanticPrefilter` (one logistic regression per instruction), tool scoring, `GlossarySelector`. |
-| `stages.py` | Single LLM stages: enrichment (with a JSON cache), check, summary, fallback progress message. |
+| `stages.py` | Single LLM stages: enrichment (with a JSON cache), summary, fallback progress message. |
 | `prompts.py` | Every prompt text and conversation rendering. |
 | `llm_client.py` | `LLMClient`: structured JSON calls, embeddings and the batch "decide" call on an OpenAI-compatible endpoint (OpenRouter by default). Uses one shared HTTP pool per event loop. |
 | `events.py` | `emit()` / `status()` / `stage()`: writes pipeline events to LangGraph's custom stream. The event kinds are listed in its docstring. |
@@ -49,13 +48,10 @@ The app uses it in `app/compiler/build.py` (one middleware per Agent node) and
      tool is refused with an error the model reads. Selected instructions still list
      their tools in the step block ("Tools for this: ...").
    - The system prompt holds the instructions in play and the glossary. A
-     per-step block holds this turn's selected instructions, overridden ones,
-     retry notes and directives.
+     per-step block holds this turn's selected instructions, overridden ones
+     and directives.
    - If the model calls tools: a progress sentence is kept, trimmed or written,
-     depending on `progress_mode`. If a check is required, the tool calls are
-     checked and a violation retries the step.
-   - If the model replies with text, the reply can be checked too.
-     `max_check_retries` failures make the agent give up politely.
+     depending on `progress_mode`.
 4. **`awrap_tool_call`**. Emits `tool_call` and `tool_result`. Records
    instructions a tool returns in its artifact (`{"instructions": [...]}`); those
    apply to this turn only.

@@ -71,9 +71,8 @@ class EngineModels(Loose):
     Values are ModelProfile ids; empty = the engine's built-in default."""
 
     relevance: str | None = None
-    # Older projects only (a raw Decisions model id, "" = off); `relevance` now covers it.
+    # Older projects only (a raw model id outside the shared list): ignored, `relevance` covers it.
     batch_relevance: str | None = None
-    checker: str | None = None
     summarizer: str | None = None
     enrichment: str | None = None
     progress: str | None = None

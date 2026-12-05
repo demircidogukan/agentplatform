@@ -16,7 +16,7 @@ const pretty = (v) => {
 const CALLS = {
   reply: 'Write the reply', router: 'Choose a path', llm_call: 'LLM call',
   'relevance_check.batch': 'Check which instructions fit', relevance_check: 'Check which instructions fit',
-  checker: 'Check the reply', review: 'Check the reply', summarizer: 'Summarize older messages', enrichment: 'Prepare instruction examples', progress: 'Write a progress message', progress_message: 'Write a progress message',
+  summarizer: 'Summarize older messages', enrichment: 'Prepare instruction examples', progress: 'Write a progress message', progress_message: 'Write a progress message',
 }
 export const callName = (route) => CALLS[route]
   || (route?.startsWith('embedding') ? 'Embed text for similarity search' : route?.startsWith('relevance') ? 'Check which instructions fit' : route || 'Model call')
@@ -64,7 +64,6 @@ export function describe(t, titleOf) {
       const terms = (t.terms || []).map((x) => (typeof x === 'string' ? x : x.name || x.term)).filter(Boolean)
       return terms.length ? { name: `Added ${terms.length} glossary term${terms.length === 1 ? '' : 's'}`, rows: [['Terms', terms.join(', ')]] } : null
     }
-    case 'check': return { name: t.passed ? `${t.kind || 'Reply'} check passed` : `${t.kind || 'Reply'} check asked for a retry`, rows: t.notes ? [['Notes', t.notes]] : [] }
     case 'warning': return { name: `Problem in ${t.where || 'a step'} (continued anyway)`, rows: [['Error', t.error || '']] }
     case 'selection.recheck': return { name: 'Re-checked instructions after the tool call', rows: [['After', (t.after_tools || []).join(', ')], ['Checked', names(t.instructions).join(', ')]] }
     case 'progress_message.suppressed': return { name: 'Progress message not shown', rows: [['Text', t.text || '']] }

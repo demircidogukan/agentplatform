@@ -33,7 +33,7 @@ uv pip install --python .venv -r requirements-dev.txt
 ## Layout
 
 ```
-instruction_engine/   per-turn instruction selection + checks (LangChain AgentMiddleware)
+instruction_engine/   per-turn instruction selection (LangChain AgentMiddleware)
 app/
   main.py             app setup: env, lifespan (runtime, conversations, tests), CORS, routers
   api/                HTTP routes, one APIRouter per area; deps.py = shared lookups
@@ -81,8 +81,7 @@ A project is **interactive** or not (chosen when it is created).
 
 - Interactive: only agents and fixed replies (`replies`, the `human_input` question) talk
   to the user. An agent connects only to the Response block, a path has at most one agent, and no
-  parallel branch may run alongside the way to an agent. Each agent has a `stream` switch; a reply
-  that is checked is never streamed.
+  parallel branch may run alongside the way to an agent. Each agent has a `stream` switch.
 - Not interactive: one input, one run (no `conversation_id`). No fixed replies or questions, nothing
   streams, and boxes may follow an agent (they read its answer from its output). Still one agent per path.
 
@@ -100,6 +99,10 @@ declare a variable with that name. `var_changes` leaves it out.
 - `agent`: "User prompt" (`prompt`) is what the model reads in place of this turn's user message, e.g.
   `Customer tier: {{ state.tier }}. {{ state.user_message }}`; it too defaults to `{{ state.user_message }}`. The history keeps the real
   message, and the instruction engine picks instructions and tools from the real one.
+- `agent` models: the conversation model and every engine role (`engine_models`: relevance, summarizer,
+  enrichment, progress, embedding) are picked from the shared model list. There are no built-in fallbacks;
+  an empty role is a validation error. With a Decisions model for relevance, reasoning level `max` judges
+  instructions one by one with the conversation model.
 
 ### Box outputs
 
@@ -121,7 +124,7 @@ a Set variables box (`copy`, or a formula). Tools still update variables themsel
 
 ## Agent canvas boxes
 
-`instruction` (when / then, importance, priority, checks), `condition` (expression in code, or AI-judged),
+`instruction` (when / then, importance, priority), `condition` (expression in code, or AI-judged),
 `tool` (mock), `glossary`, `context_value`. Edges: instruction–tool = uses; condition→instruction = only when;
 instruction→instruction = `data.kind` of `triggers` / `requires` (default) / `blocks` / `overrides`.
 
@@ -139,7 +142,6 @@ instruction→instruction = `data.kind` of `triggers` / `requires` (default) / `
 | discovered set | active set |
 | entailment / dependency / exclusion / priority | `triggers` / `requires` / `blocks` / `overrides` |
 | preamble | progress message |
-| tool review / message review | tool-call check / reply check |
 | compaction | history summary |
 | `Term`, `ContextVariable` | `GlossaryTerm`, `ContextValue` |
 

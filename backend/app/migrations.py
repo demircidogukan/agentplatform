@@ -13,7 +13,7 @@ Data files:
   - `upgrade_kbs` (every knowledge-base list read): tool name, description, top_k, threshold
 
 Old fields still read in place (no rewrite needed), listed so they can be found:
-  - `EngineModels.batch_relevance` (schema.py, read by runtime/models.py)
+  - `EngineModels.batch_relevance` (schema.py; kept, no longer read)
   - LLM box `send_to_chat` (reported by compiler/validate.py)
 
 Tests: tests/test_migrations.py. Add a test with every new upgrade.

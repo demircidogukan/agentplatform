@@ -127,14 +127,21 @@ def new_project(name: str, interactive: bool = True) -> Project:
     pid = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:40] or "project"
     if (PROJECTS / f"{pid}.json").exists():
         pid = f"{pid}-{uuid.uuid4().hex[:6]}"
-    chat = next((m.id for m in load_models() if m.kind == "chat"), None)
+    models = load_models()
+
+    def first(*kinds: str) -> str | None:  # the template's picks, shown in the studio like any other
+        return next((m.id for kind in kinds for m in models if m.kind == kind), None)
+
+    chat = first("chat")
+    engine = {"relevance": first("decision", "chat"), "summarizer": chat, "enrichment": chat,
+              "progress": chat, "embedding": first("embedding")}
     flow = Canvas(
         nodes=[
             Node(id="state", type="state", position={"x": 0, "y": 0},
                  data={"title": "State", "variables": []}),
             Node(id="agent", type="agent", position={"x": 0, "y": 160},
                  data={"title": "Assistant", "name": "Assistant", "description": "You help users politely and briefly.",
-                       "model": chat, "canvas": {"nodes": [], "edges": []}}),
+                       "model": chat, "engine_models": engine, "canvas": {"nodes": [], "edges": []}}),
             Node(id="response", type="response", position={"x": 0, "y": 420}, data={"title": "Response"}),
         ],
         edges=[Edge(id="e-state-agent", source="state", target="agent"),

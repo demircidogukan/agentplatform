@@ -61,9 +61,6 @@ class TurnContext:
     rechecked_after: set[str] = field(default_factory=set)
     tool_returned_instructions: list[dict[str, Any]] = field(default_factory=list)
     tool_outputs: list[str] = field(default_factory=list)
-    check_reply: bool = False
-    check_tool_calls: bool = False
-    step_notes: str | None = None
     directives: list[str] = field(default_factory=list)
     steps: int = 0
     last_visible_at: float | None = None
@@ -126,7 +123,7 @@ class InstructionSelector:
         """Bare cross-referential instructions ("for anything else..."): always in the
         prompt, never selected."""
         return bool(ins.refers_to_other_instructions) and not (
-            ins.tools or ins.tags or ins.check_reply or ins.check_tool_calls or ins.reasoning_level
+            ins.tools or ins.tags or ins.reasoning_level
             or self._is_required(ins) or self._has_overrides(ins) or self._blocks_others(ins) or ins.exact
         )
 
@@ -151,8 +148,6 @@ class InstructionSelector:
                 or self._blocks_others(ins)
                 or (level >= ReasoningLevel.MEDIUM and ins.tools)
                 or self._raises_level(ins, ctx)
-                or ins.check_reply
-                or ins.check_tool_calls
                 or ins.refers_to_other_instructions
             ):
                 return Strategy.LLM_CHECK
@@ -382,12 +377,10 @@ class InstructionSelector:
         ctx.blocked = blocked
         ctx.active_set = active | set(survivors)  # selected instructions join the active set
 
-        # side effects of selected instructions: level, checks, tags
+        # side effects of selected instructions: level, tags
         for e in ctx.matched:
             if e.instruction.reasoning_level and e.instruction.reasoning_level > ctx.reasoning_level:
                 ctx.reasoning_level = e.instruction.reasoning_level
-            ctx.check_reply |= e.instruction.check_reply
-            ctx.check_tool_calls |= e.instruction.check_tool_calls
             if e.instruction.tags:
                 ctx.session["tags"] = sorted(set(ctx.session.get("tags", [])) | e.instruction.tags)
 

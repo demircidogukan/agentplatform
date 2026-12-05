@@ -18,8 +18,6 @@ class InstructionData(Loose):
     then: str = ""
     importance: Literal["low", "normal", "high"] = "normal"
     priority: int = 0
-    check_reply: bool = False
-    check_tool_calls: bool = False
     trigger_examples: list[str] = Field(default_factory=list)
     non_trigger_examples: list[str] = Field(default_factory=list)
 
@@ -35,7 +33,6 @@ class InstructionBox(CanvasBox):
         out.by_id[box.id] = Instruction(
             id=box.id, title=d.title or None, when=d.when.strip() or None, then=d.then.strip() or None,
             importance=_IMPORTANCE[d.importance], priority=d.priority,
-            check_reply=d.check_reply, check_tool_calls=d.check_tool_calls,
             trigger_examples=[s for s in d.trigger_examples if s.strip()],
             non_trigger_examples=[s for s in d.non_trigger_examples if s.strip()],
         )

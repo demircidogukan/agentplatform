@@ -50,8 +50,6 @@ header .io-btn.danger { color: var(--err); }
 .seg button { border: none; border-radius: 0; min-height: 30px; font-weight: 500; color: var(--text-2); }
 .seg button + button { border-left: 1px solid var(--line); }
 .seg button.on { background: var(--brand-50); color: var(--brand-hover); font-weight: 700; }
-.col-checks { display: grid; gap: 6px; margin: 4px 0 14px; }
-.col-checks .check { white-space: normal; }
 .more-box { margin-top: 6px; border-top: 1px solid var(--line-2); padding-top: 10px; }
 .more-box summary { cursor: pointer; font-weight: 700; margin-bottom: 10px; }
 .more-box summary small { font-weight: 400; color: var(--text-3); margin-left: 4px; }

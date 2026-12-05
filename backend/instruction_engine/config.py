@@ -13,7 +13,7 @@ from typing import Any
 
 class ReasoningLevel(IntEnum):
     """How much work a turn gets: which instructions get an LLM relevance check,
-    whether checks run, how long the history may grow before it is summarized."""
+    how long the history may grow before it is summarized."""
 
     MIN = 1
     LOW = 2
@@ -57,8 +57,6 @@ class ModelRoutes:
     # None = fall back to the per-instruction fan-out above.
     batch_relevance: str | None = "~typesafe/jev-latest"
     batch_relevance_key: str | None = None  # None = the client's key
-    # Checks a tool call / a draft reply against the instructions before it goes out.
-    checker: Route = field(default_factory=lambda: Route("openai/gpt-5.6-terra", reasoning="medium"))
     # Summarizes a long conversation.
     summarizer: Route = field(default_factory=lambda: Route("openai/gpt-5.6-terra", reasoning="low"))
     # Offline: writes trigger / non-trigger examples for each instruction.
@@ -75,7 +73,6 @@ class ModelRoutes:
 class Settings:
     reasoning_level: ReasoningLevel = ReasoningLevel.MEDIUM
     max_steps: int = 10
-    max_check_retries: int = 2
     # A turn that never reaches after_agent (it failed or was cancelled) is dropped from
     # memory once it is this old.
     turn_ttl_seconds: float = 3600.0
@@ -103,9 +100,6 @@ class Settings:
     # If the reply model calls tools without any text, write one sentence with the
     # `progress` route so something is always shown before tools run.
     progress_fallback: bool = True
-    # Checks are off unless a selected instruction asks for them.
-    check_reply: bool = False
-    check_tool_calls: bool = False
     # History summary thresholds by reasoning level (estimated tokens)
     summary_thresholds: dict[ReasoningLevel, int] = field(
         default_factory=lambda: {
