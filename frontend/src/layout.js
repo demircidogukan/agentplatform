@@ -24,8 +24,10 @@ export function layout(nodes, edges, measured = {}) {
 export const needsLayout = (nodes) => nodes.length > 1 && nodes.every((n) => !n.position || (n.position.x === 0 && n.position.y === 0))
 
 // The flow is laid out as a tree: every branch gets its own column, ordered like the dots it leaves
-// from, so boxes never overlap and branches don't cross. A box reached from several places sits
-// under the lowest of them. The Response bar places itself, so it is left out.
+// from, so boxes never overlap and branches don't cross. A box reached from several places takes
+// its column from the highest of them (the first branch that leads there), so that branch keeps a
+// clear lane down to it; its row is still below all of them. The Response bar places itself, so it
+// is left out.
 export function flowLayout(nodes, edges, measured = {}) {
   const GAP_X = 50
   const GAP_Y = 100
@@ -57,7 +59,7 @@ export function flowLayout(nodes, edges, measured = {}) {
 
   const parent = {}
   for (const e of links) {
-    if (depth[e.source] < depth[e.target] && (!parent[e.target] || depth[e.source] > depth[parent[e.target]])) parent[e.target] = e.source
+    if (depth[e.source] < depth[e.target] && (!parent[e.target] || depth[e.source] < depth[parent[e.target]])) parent[e.target] = e.source
   }
   const children = (id) => [...new Set(links.filter((e) => e.source === id && parent[e.target] === id)
     .sort((a, b) => dot(a) - dot(b)).map((e) => e.target))]
