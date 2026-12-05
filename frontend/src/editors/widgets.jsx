@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { OPS, compileRows, kindsOf } from '../logic.js'
 
@@ -119,27 +119,88 @@ export const kindOf = (m) => KINDS.find((k) => k.id === (m.kind || 'chat')) || K
 // Jev-style models answer yes/no questions only (mirrors ModelProfile.decisions_api).
 export const isDecisionsApi = (m) => m.kind === 'decision' && (m.provider || 'openrouter') === 'openrouter' && /typesafe\/|jev/i.test(m.model || '')
 
+// A model's tags, in gold so they don't read as part of its name.
+const ModelTags = ({ tags }) => tags?.length > 0 && <span className="model-tags">{tags.map((t) => <span key={t} className="tag gold">{t}</span>)}</span>
+
+// A drop-down of models. Not a <select>: its options are plain text, so tags couldn't be styled.
+function ModelDropdown({ value, onChange, groups, missing }) {
+  const ref = useRef(null)
+  const list = useRef(null)
+  const [pos, setPos] = useState(null) // where the open list sits; null = closed
+  const [hi, setHi] = useState(0)
+  const options = groups.flatMap((g) => g.options)
+  const current = options.find((o) => o.value === value) || options[0]
+
+  const open = () => {
+    const r = ref.current.getBoundingClientRect()
+    const width = Math.max(r.width, 320)
+    const below = window.innerHeight - r.bottom - 12
+    const up = below < 240 && r.top > below
+    setHi(Math.max(0, options.indexOf(current)))
+    setPos({ width, left: Math.max(8, Math.min(r.left, window.innerWidth - width - 8)), maxHeight: Math.min(360, up ? r.top - 12 : below),
+      ...(up ? { bottom: window.innerHeight - r.top + 4 } : { top: r.bottom + 4 }) })
+  }
+  const close = () => setPos(null)
+  const pick = (o) => { close(); ref.current.focus(); if (o.value !== value) onChange(o.value || null) }
+
+  // The list is fixed on screen: close it on a click elsewhere or when the page moves under it.
+  useEffect(() => {
+    if (!pos) return
+    const away = (e) => { if (!ref.current.contains(e.target) && !list.current?.contains(e.target)) close() }
+    const events = [['mousedown', away], ['scroll', away], ['resize', close]]
+    events.forEach(([n, f]) => window.addEventListener(n, f, true))
+    return () => events.forEach(([n, f]) => window.removeEventListener(n, f, true))
+  }, [pos])
+  useEffect(() => { if (pos) list.current?.querySelector('.mm-item.on')?.scrollIntoView({ block: 'nearest' }) }, [pos, hi])
+
+  const onKeyDown = (e) => {
+    const step = { ArrowDown: 1, ArrowUp: -1 }[e.key]
+    if (!pos) { if (step) { e.preventDefault(); open() } return }
+    if (step) { e.preventDefault(); setHi((hi + step + options.length) % options.length) }
+    else if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); pick(options[hi]) }
+    else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close() }
+    else if (e.key === 'Tab') close()
+  }
+
+  return <>
+    {/* nokey: Delete / Backspace here must not delete the selected box */}
+    <button ref={ref} type="button" className={`model-btn nokey ${missing ? 'missing' : ''}`} aria-haspopup="listbox" aria-expanded={!!pos}
+      title={current.label} onClick={() => (pos ? close() : open())} onKeyDown={onKeyDown}>
+      <span>{current.label}</span>
+    </button>
+    {pos && createPortal(
+      <div ref={list} className="model-menu" role="listbox" style={pos} onMouseDown={(e) => e.preventDefault()} onClick={(e) => { e.preventDefault(); e.stopPropagation() }}>
+        {groups.map((g) => <div key={g.title || g.options[0].value} role="group">
+          {g.title && <div className="mm-group">{g.title}</div>}
+          {g.options.map((o) => <div key={o.value} role="option" aria-selected={o === current}
+            className={`mm-item ${options[hi] === o ? 'on' : ''} ${o === current ? 'sel' : ''}`}
+            onMouseEnter={() => setHi(options.indexOf(o))} onClick={() => pick(o)}>
+            <span className="mm-name">{o.label}</span><ModelTags tags={o.tags} />
+          </div>)}
+        </div>)}
+      </div>, document.body)}
+  </>
+}
+
 // Picks from the shared model list (⚙ Models). `kind` is the use the slot is for; general
 // LLMs may also fill decision slots unless `llms` is false. `decisionsApi` = the slot can
 // run a Jev-style model. `empty` is the label of "no choice".
 export function ModelSelect({ value, onChange, models, kind = 'chat', empty = '— pick a model —', decisionsApi = false, llms = true }) {
   const fits = (k) => models.filter((m) => (m.kind || 'chat') === k && (decisionsApi || !isDecisionsApi(m)))
   const kinds = kind === 'decision' && llms ? [kind, 'chat'] : [kind]
-  const groups = kinds.map((k) => [KINDS.find((x) => x.id === k), fits(k)]).filter(([, list]) => list.length)
+  const found = kinds.map((k) => [KINDS.find((x) => x.id === k), fits(k)]).filter(([, list]) => list.length)
   const selected = models.find((m) => m.id === value)
-  const unusable = selected && !groups.some(([, list]) => list.includes(selected))
-  // The model's name is the name; tags tell the choices apart.
-  const text = (m) => [m.model, (m.tags || []).join(', ')].filter(Boolean).join(' · ')
+  const unusable = selected && !found.some(([, list]) => list.includes(selected))
+  const other = []
+  if (value && !selected) other.push({ value, label: 'removed model, pick another' })
+  if (unusable) other.push({ value, label: `${selected.model} (doesn’t fit here)` })
+  const groups = [
+    { options: [{ value: '', label: empty }] },
+    ...found.map(([k, list]) => ({ title: `${k.title}s`, options: list.map((m) => ({ value: m.id, label: m.model, tags: m.tags })) })),
+    ...(other.length ? [{ options: other }] : []),
+  ]
   return <span className="model-pick">
-    <select className={!value && empty.startsWith('—') ? 'missing' : ''} value={value || ''} onChange={(e) => onChange(e.target.value || null)}>
-      <option value="">{empty}</option>
-      {groups.map(([k, list]) => <optgroup key={k.id} label={`${k.title}s`}>
-        {list.map((m) => <option key={m.id} value={m.id}>{text(m)}</option>)}
-      </optgroup>)}
-      {value && !selected && <option value={value}>removed model, pick another</option>}
-      {unusable && <option value={value}>{selected.model} (doesn’t fit here)</option>}
-    </select>
-    {selected?.tags?.length > 0 && <span className="model-tags">{selected.tags.map((t) => <span key={t} className="tag hi">{t}</span>)}</span>}
+    <ModelDropdown value={value || ''} onChange={onChange} groups={groups} missing={!value && empty.startsWith('—')} />
   </span>
 }
 

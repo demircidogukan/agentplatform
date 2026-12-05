@@ -3,7 +3,7 @@ from __future__ import annotations
 import time
 from typing import Any, Literal
 
-from langchain_core.messages import AIMessage, AnyMessage, HumanMessage, SystemMessage
+from langchain_core.messages import AnyMessage, HumanMessage, SystemMessage
 from langchain_core.runnables import RunnableConfig
 from pydantic import Field, create_model
 
@@ -28,8 +28,7 @@ class LLMData(Loose):
     title: str = "LLM"
     model: str | None = None
     system: str = ""  # Jinja
-    prompt: str = ""  # Jinja; empty = what the user said
-    include_history: bool = False  # send the conversation before the prompt
+    prompt: str = ""  # the user message (Jinja); empty = what the user said
     output: Literal["text", "json"] = "text"
     fields: list[OutputField] = Field(default_factory=list)  # output == "json"
 
@@ -48,7 +47,7 @@ class LLMNode(FlowNode):
         interactive = b.project.interactive
 
         async def run(state: FlowState, config: RunnableConfig) -> dict[str, Any]:
-            messages = _messages_for(state, data.system, data.prompt, data.include_history, interactive)
+            messages = _messages_for(state, data.system, data.prompt, interactive)
             events.emit("status", node=node.id, status="processing", message="Thinking")
             if structured is not None:
                 started = time.perf_counter()
@@ -76,7 +75,7 @@ class LLMNode(FlowNode):
         from ....compiler.validate import IDENT
 
         v.check_model(data.model, node_id)
-        for label, text in (("System", data.system), ("Prompt", data.prompt)):
+        for label, text in (("System", data.system), ("User prompt", data.prompt)):
             if (msg := check_syntax(text)):
                 v.err(f"{label}: {msg}", node_id)
         if data.output == "json":
@@ -89,21 +88,15 @@ class LLMNode(FlowNode):
             v.err("An LLM call can no longer answer the user: use an Agent or a fixed reply", node_id)
 
 
-def _messages_for(state: FlowState, system: str, prompt: str, history: bool, interactive: bool) -> list[AnyMessage]:
+def _messages_for(state: FlowState, system: str, prompt: str, interactive: bool) -> list[AnyMessage]:
     ctx = base_context(state.get("vars") or {})
     out: list[AnyMessage] = []
     if system.strip():
         out.append(SystemMessage(content=render(system, ctx)))
-    if history:
-        for m in state.get("messages") or []:
-            if isinstance(m, HumanMessage) or (isinstance(m, AIMessage) and not m.tool_calls and text_of(m).strip()):
-                out.append(m)
     if prompt.strip():
         text = render(prompt, ctx)
     else:  # nothing written: send what the user said
         said = [m for m in state.get("messages") or [] if isinstance(m, HumanMessage)]
-        if history and out and isinstance(out[-1], HumanMessage):
-            return out  # the conversation already ends with it
         text = text_of(said[-1]) if said else ""
     out.append(HumanMessage(content=text or (OPENING_NOTE if interactive else TASK_NOTE)))
     return out

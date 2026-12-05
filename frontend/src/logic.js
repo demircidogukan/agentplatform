@@ -109,6 +109,9 @@ export const nextNodeId = (nodes, type) => {
   return `${type}_${max + 1}`
 }
 
+// Built in, read only: the backend keeps it up to date (USER_MESSAGE in backend/app/schema.py).
+export const USER_MESSAGE = { name: 'user_message', type: 'string', description: 'what the user said last' }
+
 // Variables declared on the State box.
 export function variablesOf(project) {
   const entry = project?.flow?.nodes?.find((n) => n.type === 'state')

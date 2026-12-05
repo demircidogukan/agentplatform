@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { USER_MESSAGE } from './logic.js'
 
 const show = (v) => (v === '' || v == null ? '—' : typeof v === 'string' ? v : JSON.stringify(v))
 
@@ -31,7 +32,7 @@ function VariablesEditor({ variables, setVariables }) {
 export default function StatePanel({ values, changes, live, variables, setVariables, pins, togglePin, onCollapse, titleOf }) {
   const [editing, setEditing] = useState(false)
   const [shown, setShown] = useState(null)  // changed variable whose old value is open
-  const descr = Object.fromEntries((variables || []).map((v) => [v.name, v.description]))
+  const descr = Object.fromEntries([USER_MESSAGE, ...(variables || [])].map((v) => [v.name, v.description]))
   const row = ([k, v]) => {
     const change = changes[k]
     const open = !!change && shown === k
@@ -63,7 +64,7 @@ export default function StatePanel({ values, changes, live, variables, setVariab
     <div className="ss-scroll">
       {editing ? <VariablesEditor variables={variables} setVariables={setVariables} /> : <div className="ss-list">
         {rest.map(row)}
-        {!entries.length && <div className="muted small">No state variables yet. Press ✎ to add one.</div>}
+        {!variables.length && <div className="muted small">No variables of your own yet. Press ✎ to add one.</div>}
       </div>}
     </div>
   </div>

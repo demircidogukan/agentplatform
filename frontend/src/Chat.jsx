@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { api, streamChat } from './api.js'
-import { parseDefault } from './logic.js'
+import { USER_MESSAGE, parseDefault } from './logic.js'
 import StatePanel from './StatePanel.jsx'
 import TraceView, { callName, describe } from './Trace.jsx'
 
@@ -191,7 +191,7 @@ export default function Chat({ project, variables, setVariables, titleOf, before
     }
   }
 
-  const defaults = Object.fromEntries(variables.map((v) => [v.name, parseDefault(v)]))
+  const defaults = { [USER_MESSAGE.name]: '', ...Object.fromEntries(variables.map((v) => [v.name, parseDefault(v)])) }
   const current = vars || defaults
   const changed = Object.keys(changes).length
 

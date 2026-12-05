@@ -8,7 +8,7 @@ from pydantic import Field
 from instruction_engine import text_of
 
 from ....compiler.state import FlowState
-from ....schema import OUTPUTS, Loose, Node, Variable
+from ....schema import OUTPUTS, USER_MESSAGE, Loose, Node, Variable
 from ....templating import coerce
 from ...base import FlowNode, GraphPart, output
 
@@ -32,7 +32,7 @@ class StateNode(FlowNode):
             defaults = {v.name: coerce(v.default, v.type) for v in data.variables if v.name not in current}
             messages = state.get("messages") or []
             said = text_of(messages[-1]) if messages and isinstance(messages[-1], HumanMessage) else ""
-            return {"vars": {**defaults, **output(node.id, said)}}
+            return {"vars": {**defaults, USER_MESSAGE: said, **output(node.id, said)}}
 
         return GraphPart([(node.id, run, None)], [node.id], b.next_of(node.id))
 
@@ -46,6 +46,8 @@ class StateNode(FlowNode):
                 v.err(f"Variable name '{var.name}' {IDENT_HELP}", node_id)
             if var.name == OUTPUTS:
                 v.err(f"'{OUTPUTS}' is taken: box outputs are saved there", node_id)
+            if var.name == USER_MESSAGE:
+                v.err(f"'{USER_MESSAGE}' is taken: it always holds what the user said last", node_id)
             if var.name in names:
                 v.err(f"Variable '{var.name}' is declared twice", node_id)
             names.add(var.name)

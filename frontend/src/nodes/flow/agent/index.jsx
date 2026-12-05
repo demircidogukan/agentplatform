@@ -1,4 +1,4 @@
-import { Check, Field, ModelSelect } from '../../../editors/widgets.jsx'
+import { Check, Field, JText, ModelSelect, SYS } from '../../../editors/widgets.jsx'
 import { Line, Pretty, Shell } from '../../shared.jsx'
 
 const def = {
@@ -7,7 +7,7 @@ const def = {
   hint: 'Talks, uses tools, follows instructions',
   help: 'A tool-using agent. Double-click (or “Open canvas”) to draw its instructions, conditions and tools.',
   data: () => ({
-    title: 'Agent', name: 'Assistant', description: 'You help users politely and briefly.', model: null, engine_models: {},
+    title: 'Agent', name: 'Assistant', description: 'You help users politely and briefly.', prompt: '{{ state.user_message }}', model: null, engine_models: {},
     reasoning_level: 'medium', max_steps: 10, progress_messages: 'encourage',
     check_replies: false, check_tool_calls: false, canvas: { nodes: [], edges: [] },
   }),
@@ -22,6 +22,7 @@ function Box(p) {
     <Line k="Name"><b>{p.data.name || 'Assistant'}</b></Line>
     <Line k="Model">{p.data._model ? <code>{p.data._model}</code> : <span className="warn">pick one</span>}</Line>
     {p.data.description && <div className="desc"><Pretty text={p.data.description} n={90} /></div>}
+    {p.data.prompt && <Line k="User prompt"><Pretty text={p.data.prompt} n={60} /></Line>}
     {p.data._interactive !== false && p.data.stream === false && <span className="tag">no streaming</span>}
     <div className="agent-counts">{parts.length ? parts.map(([c, l]) => <span key={l} className="tag">{c} {l}</span>) : <span className="muted">Empty canvas</span>}</div>
     <button className="open-canvas nodrag" onClick={(e) => { e.stopPropagation(); p.data._open?.(p.id) }}>Open canvas ↘</button>
@@ -55,7 +56,7 @@ function StreamSwitch({ d, set }) {
   </div>
 }
 
-// The prompt itself (personality, instructions) is written on the agent's canvas; this holds only its settings.
+// The system prompt (role, instructions) is written on the agent's canvas; this holds what goes in and the settings.
 function Editor({ d, set, ctx, id }) {
   const engine = d.engine_models || {}
   const builtin = ctx.catalog?.builtin || {}
@@ -64,6 +65,9 @@ function Editor({ d, set, ctx, id }) {
   const picked = roles.filter(([k]) => engine[k]).length
   return <>
     <Field label="Agent name" hint="How the agent refers to itself."><input value={d.name || ''} onChange={(e) => set({ name: e.target.value })} /></Field>
+    <Field label="User prompt" hint="The model reads this as the user’s message; the chat history keeps what the user really wrote.">
+      <JText rows={3} value={d.prompt || ''} onChange={(prompt) => set({ prompt })} variables={ctx.readable} extra={SYS} />
+    </Field>
     <Field label="Conversation model" hint="Talks with the user: writes the replies and decides tool calls.">
       <ModelSelect value={d.model} onChange={(model) => set({ model })} models={ctx.models} />
     </Field>

@@ -20,7 +20,7 @@ import ApiDocs from './ApiDocs.jsx'
 import ProjectList from './ProjectList.jsx'
 import ProjectSwitcher from './ProjectSwitcher.jsx'
 import { layout, flowLayout } from './layout.js'
-import { variablesOf, outputsOf, toolView } from './logic.js'
+import { USER_MESSAGE, variablesOf, outputsOf, toolView } from './logic.js'
 import { EMPTY, canvasOf, dropDeadRouteEdges, toSaved, withLayout } from './studio/document.js'
 import NewProjectModal from './studio/NewProjectModal.jsx'
 import { useCanvasEditing } from './studio/useCanvasEditing.js'
@@ -85,7 +85,8 @@ function Studio() {
   // Esc closes the box editor (a modal on top keeps it).
   useEffect(() => {
     if (!selected || modal) return
-    const close = (e) => { if (e.key === 'Escape') setSelected(null) }
+    // An open drop-down takes Esc for itself first.
+    const close = (e) => { if (e.key === 'Escape' && !e.target.closest?.('[aria-expanded="true"]')) setSelected(null) }
     window.addEventListener('keydown', close, true)
     return () => window.removeEventListener('keydown', close, true)
   }, [selected, modal])
@@ -177,7 +178,7 @@ function Studio() {
 
   const variables = useMemo(() => (project ? variablesOf(project) : []), [project])
   // What templates and conditions can read: the variables and every box's output.
-  const readable = useMemo(() => [...variables, ...outputsOf(project)], [variables, project])
+  const readable = useMemo(() => [USER_MESSAGE, ...variables, ...outputsOf(project)], [variables, project])
   // The state panel edits the State box's variables.
   const setVariables = useCallback((vars) => {
     setProject((p) => ({ ...p, flow: { ...p.flow, nodes: p.flow.nodes.map((n) => (n.type === 'state' ? { ...n, data: { ...n.data, variables: vars } } : n)) } }))

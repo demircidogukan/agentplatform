@@ -14,7 +14,7 @@ function TagEditor({ tags, onChange }) {
   }
   return <div className="field"><span>Tags <small>(free text, shown when picking the model; Enter adds)</small></span>
     <div className="tag-edit">
-      {tags.map((t) => <span key={t} className="tag hi">{t}<button className="x" title={`Remove ${t}`} onClick={() => onChange(tags.filter((x) => x !== t))}>×</button></span>)}
+      {tags.map((t) => <span key={t} className="tag gold">{t}<button className="x" title={`Remove ${t}`} onClick={() => onChange(tags.filter((x) => x !== t))}>×</button></span>)}
       <input aria-label="Add tag" value={text} placeholder="add a tag…" onChange={(e) => setText(e.target.value)} onBlur={() => add(text)}
         onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ',') { e.preventDefault(); add(text) } }} />
     </div>

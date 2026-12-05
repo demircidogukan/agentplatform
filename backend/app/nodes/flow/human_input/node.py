@@ -10,7 +10,7 @@ from langgraph.types import Command, interrupt
 from instruction_engine import events
 
 from ....compiler.state import FlowState
-from ....schema import Loose, Node
+from ....schema import USER_MESSAGE, Loose, Node
 from ....templating import base_context, check_syntax, render
 from ...base import WAIT, FlowNode, GraphPart, output
 
@@ -42,7 +42,7 @@ class HumanInputNode(FlowNode):
         async def wait(state: FlowState) -> dict[str, Any]:
             answer = interrupt({"node": node.id, "prompt": data.prompt})
             text = answer if isinstance(answer, str) else json.dumps(answer, ensure_ascii=False)
-            return {"messages": [HumanMessage(content=text)], "vars": output(node.id, text)}
+            return {"messages": [HumanMessage(content=text)], "vars": {USER_MESSAGE: text, **output(node.id, text)}}
 
         return GraphPart(
             [(node.id, ask, (node.id + WAIT, *dict.fromkeys(successors or [END]))), (node.id + WAIT, wait, None)],

@@ -68,7 +68,7 @@ app/
 
 | type | does | goes next |
 |---|---|---|
-| `state` | entry box: declares variables + defaults | its connections |
+| `state` | entry box: declares variables + defaults (plus the built-in `user_message`) | its connections |
 | `agent` | tool-using agent with its own canvas of instructions | its connections |
 | `llm` | one prompt → text or JSON fields, kept as the box's output (never answers the user) | its connections |
 | `router` | rules (Jinja per route, first true wins) a decision model (Jev, or an LLM added as a decision model), or embedding similarity to example messages | the connection leaving the chosen route handle (`else` if none) |
@@ -88,6 +88,18 @@ A project is **interactive** or not (chosen when it is created).
 
 Several connections out of one box run in parallel. Every user message runs the flow from State, and so does opening a conversation without a message.
 For a greeting on the first turn, count turns in a variable (set_state box: add 1) and route `state.turn == 1` to a fixed reply (`replies` box).
+
+### The user message
+
+`state.user_message` is a built-in variable: what the user said last. State writes it on every run (empty
+when the run has no message) and `human_input` writes the answer. Boxes only read it, and a project can't
+declare a variable with that name. `var_changes` leaves it out.
+
+- `llm`: "User prompt" (`prompt`) is the user message it sends, next to the system prompt; it is
+  `{{ state.user_message }}` unless you write something else. It does not see the conversation.
+- `agent`: "User prompt" (`prompt`) is what the model reads in place of this turn's user message, e.g.
+  `Customer tier: {{ state.tier }}. {{ state.user_message }}`; it too defaults to `{{ state.user_message }}`. The history keeps the real
+  message, and the instruction engine picks instructions and tools from the real one.
 
 ### Box outputs
 

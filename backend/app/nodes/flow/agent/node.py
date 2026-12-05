@@ -16,12 +16,14 @@ from ....schema import OUTPUTS, Canvas, EngineModels, Loose, Node
 from ....templating import base_context, check_syntax, render
 from ...base import CONTINUE_NOTE, OPENING_NOTE, TASK_NOTE, FlowNode, GraphPart, output
 from .canvas import build_behavior, check_canvas
+from .prompt import UserPromptMiddleware
 
 
 class AgentData(Loose):
     title: str = "Agent"
     name: str = "Assistant"  # how the agent calls itself
     description: str = ""  # personality + general instructions (Jinja)
+    prompt: str = ""  # what the model reads as this turn's user message (Jinja); empty = what the user said
     model: str | None = None  # ModelProfile id that writes the replies
     engine_models: EngineModels = Field(default_factory=EngineModels)  # the engine's other models
     reasoning_level: Literal["min", "low", "medium", "high", "max"] = "medium"
@@ -81,6 +83,7 @@ class AgentNode(FlowNode):
         if behavior.tool_gates:
             stack.insert(0, ToolGateMiddleware(behavior.tool_gates, engine_llm, settings=middleware.settings,
                                                agent_description=data.name or "Assistant"))
+        stack.append(UserPromptMiddleware())  # innermost: the engine still reads the real message
         agent = create_agent(model, tools=behavior.tools, middleware=stack, name=node.id)
 
         async def run(state: FlowState, config: RunnableConfig) -> dict[str, Any]:
@@ -94,9 +97,15 @@ class AgentNode(FlowNode):
                 # An earlier box (a question, an earlier reply…) spoke last: models need a user turn to
                 # answer, so add a note for this run only (it is not kept in the conversation).
                 sent.append(HumanMessage(id=f"continue-{uuid.uuid4().hex}", content=CONTINUE_NOTE))
+            user_prompt = None
+            if data.prompt.strip() and (text := render(data.prompt, base_context(current_vars)).strip()):
+                # The message it stands in for: the last thing the user said, else the note above.
+                target = next((m for m in reversed(before) if isinstance(m, HumanMessage)), sent[-1])
+                user_prompt = {"id": target.id, "text": text}
             result = await agent.ainvoke(
                 {
                     "messages": sent,
+                    "user_prompt": user_prompt,
                     "vars": current_vars,
                     "instruction_session": (state.get("sessions") or {}).get(node.id, {}),
                 },
@@ -126,6 +135,8 @@ class AgentNode(FlowNode):
                           kinds=ROLE_KINDS[role], required=False, decisions_api=role in DECISIONS_API_ROLES)
         if (msg := check_syntax(data.description)):
             v.err(f"Description: {msg}", node_id)
+        if (msg := check_syntax(data.prompt)):
+            v.err(f"User prompt: {msg}", node_id)
         check_canvas(v, node_id, data.canvas)
 
 

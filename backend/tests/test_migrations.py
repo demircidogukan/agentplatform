@@ -100,3 +100,8 @@ def test_old_knowledge_bases_get_tool_fields():
     kbs = knowledge.list_kbs("legacy_kbs")
     assert [k["tool_name"] for k in kbs] == ["search_urun_sss", "search_urun_sss_2"]
     assert [(k["description"], k["top_k"], k["threshold"]) for k in kbs] == [("", 3, 0.3), ("", 7, 0.3)]
+
+
+def test_empty_user_prompts_are_written_out():
+    p = _project([_n("a", "agent"), _n("l", "llm", prompt="  "), _n("c", "llm", prompt="Summarise")])
+    assert [n.data["prompt"] for n in p.flow.nodes] == ["{{ state.user_message }}", "{{ state.user_message }}", "Summarise"]

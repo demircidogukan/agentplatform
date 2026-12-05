@@ -112,6 +112,8 @@ class Variable(Loose):
 # Every flow box saves what it produced under this name: {{ state.nodes.<box id> }}.
 # Moving a value into a variable is the Set variables box's job.
 OUTPUTS = "nodes"
+# Built-in variable: what the user said last. State and "Ask the user" write it, boxes only read it.
+USER_MESSAGE = "user_message"
 
 
 # ── shared by several box types ───────────────────────────────────────────────

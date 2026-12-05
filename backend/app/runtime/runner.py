@@ -31,7 +31,7 @@ from instruction_engine import text_of
 from .. import storage
 from ..compiler.build import ROW, WAIT, CompileError, compile_project
 from ..nodes.flow.state.node import StateData
-from ..schema import OUTPUTS, Project
+from ..schema import OUTPUTS, USER_MESSAGE, Project
 from ..templating import coerce
 from .models import ModelError, Models
 
@@ -223,7 +223,7 @@ class Runtime:
                 "vars": after_vars,
                 "var_changes": {k: {"from": before_vars.get(k), "to": v}
                                 for k, v in after_vars.items()
-                                if k != OUTPUTS and before_vars.get(k, object()) != v},
+                                if k not in (OUTPUTS, USER_MESSAGE) and before_vars.get(k, object()) != v},
                 "ms": round((time.perf_counter() - started) * 1000),
                 "waiting": _waiting(snap),
             }

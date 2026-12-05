@@ -1,5 +1,5 @@
 import { slug } from '../../../logic.js'
-import { Check, Field, JText, List, ModelSelect, SYS, TYPES } from '../../../editors/widgets.jsx'
+import { Field, JText, List, ModelSelect, SYS, TYPES } from '../../../editors/widgets.jsx'
 import { Line, Pretty, Shell } from '../../shared.jsx'
 
 const def = {
@@ -7,7 +7,7 @@ const def = {
   label: 'LLM call', icon: '✨', color: '#0072c6',
   hint: 'One prompt → text or JSON fields',
   help: 'Runs one prompt. The text or JSON fields are the box’s output; use Set variables to keep a value in a variable. It never answers the user.',
-  data: () => ({ title: 'LLM call', model: null, system: '', prompt: '', include_history: false, output: 'text', fields: [] }),
+  data: () => ({ title: 'LLM call', model: null, system: '', prompt: '{{ state.user_message }}', output: 'text', fields: [] }),
 }
 
 function Box(p) {
@@ -22,8 +22,7 @@ function Editor({ d, set, ctx }) {
   return <>
     <Field label="LLM"><ModelSelect value={d.model} onChange={(model) => set({ model })} models={ctx.models} /></Field>
     <Field label="System prompt"><JText rows={3} value={d.system} onChange={(system) => set({ system })} variables={ctx.readable} extra={SYS} /></Field>
-    <Field label="Prompt"><JText rows={4} value={d.prompt} onChange={(prompt) => set({ prompt })} variables={ctx.readable} extra={SYS} placeholder="empty = what the user said" /></Field>
-    <Check checked={d.include_history} onChange={(include_history) => set({ include_history })}>Send the conversation before the prompt</Check>
+    <Field label="User prompt"><JText rows={4} value={d.prompt} onChange={(prompt) => set({ prompt })} variables={ctx.readable} extra={SYS} /></Field>
     <div className="section-h" style={{ marginTop: 14 }}>Output</div>
     <div className="seg">
       {[['text', 'Text'], ['json', 'JSON fields']].map(([k, l]) => <button key={k} className={d.output === k ? 'on' : ''} onClick={() => set({ output: k })}>{l}</button>)}

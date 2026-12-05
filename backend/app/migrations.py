@@ -5,6 +5,7 @@ Projects (`upgrade_project`, run by `Project` validation on every load):
   - end boxes      -> the single Response block
   - message boxes  -> Replies boxes with one reply
   - knowledge boxes (agent canvas) -> tools of kind "knowledge"
+  - agent / LLM boxes with no user prompt -> "{{ state.user_message }}"
 
 Data files:
   - `migrate_project_models` (app startup): per-project model lists and keys
@@ -24,11 +25,12 @@ import json
 from typing import Callable
 
 from . import storage
-from .schema import ModelProfile, Project
+from .schema import USER_MESSAGE, ModelProfile, Project
 
 
 def upgrade_project(project: Project) -> None:
-    for upgrade in (upgrade_start_box, upgrade_end_boxes, upgrade_message_boxes, upgrade_knowledge_boxes):
+    for upgrade in (upgrade_start_box, upgrade_end_boxes, upgrade_message_boxes, upgrade_knowledge_boxes,
+                    upgrade_user_prompts):
         upgrade(project)
 
 
@@ -90,6 +92,13 @@ def upgrade_knowledge_boxes(project: Project) -> None:
             box["type"] = "tool"
             box["data"] = {"kind": "knowledge", "kb_id": old.get("kb_id", ""),
                            "filters": old.get("filters") or []}
+
+
+def upgrade_user_prompts(project: Project) -> None:
+    """An empty user prompt meant "what the user said": write that out, so the box shows it."""
+    for node in project.flow.nodes:
+        if node.type in ("agent", "llm") and not str(node.data.get("prompt") or "").strip():
+            node.data["prompt"] = f"{{{{ state.{USER_MESSAGE} }}}}"
 
 
 # ── data files ──

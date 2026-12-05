@@ -1,4 +1,4 @@
-import { slug } from '../../../logic.js'
+import { USER_MESSAGE, slug } from '../../../logic.js'
 import { List, TYPES } from '../../../editors/widgets.jsx'
 import { Line, Shell } from '../../shared.jsx'
 
@@ -16,6 +16,7 @@ function Box(p) {
     {vars.length > 0
       ? <Line k="Variables">{vars.filter((v) => v.name).map((v) => <span key={v.name} className="pill" title={`${v.type}${v.default !== undefined && v.default !== '' ? ` = ${v.default}` : ''}`}>{v.name}</span>)}</Line>
       : <div className="muted">No variables yet</div>}
+    <Line k="Built in"><span className="pill" title={USER_MESSAGE.description}>{USER_MESSAGE.name}</span></Line>
   </Shell>
 }
 
@@ -23,6 +24,8 @@ function Editor({ d, set }) {
   const vars = d.variables || []
   return <>
     <div className="hint-box">Variables live for the whole conversation. Set variables boxes and tools change them; every box can read them. A test chat can override their starting values.</div>
+    <div className="section-h">Built in</div>
+    <div className="tiny" style={{ marginBottom: 12 }}><code>state.{USER_MESSAGE.name}</code>: {USER_MESSAGE.description}. Always there, boxes can only read it.</div>
     <div className="section-h">Variables</div>
     <List items={vars} onChange={(variables) => set({ variables })} addLabel="Add variable"
       make={() => ({ name: '', type: 'string', default: '', description: '' })}
