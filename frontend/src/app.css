@@ -166,12 +166,6 @@ button.tr-fold, .tr-fold { width: 12px; min-height: 0; flex: none; border: 0; ba
 .ab-item-h { display: flex; align-items: center; gap: 6px; }
 .ab-err { color: var(--err); font-size: 12px; }
 .ab-warn { color: #b45309; font-size: 12px; }
-/* The box editor sits beside the agent's content instead of on top of it, so the arms stay clickable. */
-.canvas:has(> .agent-builder) { --ed-w: clamp(340px, calc(100% - 420px), 470px); }
-.canvas > .agent-builder ~ .editor { width: var(--ed-w); }
-.canvas:has(> .agent-builder ~ .editor) > .crumbs { max-width: max(220px, calc(100% - var(--ed-w) - 36px)); }
-.canvas:has(> .editor) > .agent-builder { padding-right: max(24px, min(calc(var(--ed-w) + 24px), calc(100% - 340px))); }
-
 /* ── inside an agent: a circle with arms, and a prompt written in sections ── */
 .ag-wrap { max-width: 860px; margin: 0 auto; display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; container-type: inline-size; }
 .ag-graph { position: relative; height: 250px; }
@@ -227,6 +221,10 @@ button.ag-chip:hover:not(:disabled) { border-color: #f59e0b; color: #92400e; }
 .ag-pick > label.on { border-color: var(--brand); background: var(--brand-50); }
 .ag-pick > label input { width: auto; min-height: 0; margin: 0; }
 .ag-pick small { color: var(--text-3); font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* knowledge bases are blue, so they stand apart from the other tools */
+.ab-item.kb, .ab-item.kb:hover, .ag-pick > button.kb, .ag-pick > button.kb:hover:not(:disabled) { background: var(--blue-50); border-color: var(--blue-200); }
+.ab-item.kb:hover, .ag-pick > button.kb:hover:not(:disabled), .ab-item.kb.active { border-color: var(--blue); }
+.ab-item.kb .ab-item-h b, .ag-pick > button.kb b { color: var(--blue); }
 .ag-use { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 12px; margin-top: 4px; }
 .ag-kv { display: grid; grid-template-columns: 180px minmax(0, 1fr) 28px; gap: 8px; align-items: center; }
 @container (max-width: 560px) {

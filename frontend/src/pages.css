@@ -11,6 +11,7 @@
 .views button:hover .v-label, .views button.on .v-label { max-width: 110px; opacity: 1; margin: 0 6px 0 4px; }
 .views button.on, .views button.on:hover:not(:disabled) { background: var(--white); color: var(--brand); box-shadow: var(--sh-1); }
 .views button.on .v-ico { background: var(--brand-50); }
+.views .v-sep { width: 1px; height: 18px; margin: 0 2px; background: var(--line-2); }
 .views .v-badge { position: absolute; top: -3px; right: -5px; min-width: 15px; height: 15px; padding: 0 4px; border-radius: var(--r-pill); background: var(--brand); color: var(--white);
   font-size: 9.5px; font-weight: 700; line-height: 15px; font-style: normal; text-align: center; box-shadow: 0 0 0 2px var(--surface); }
 .page { flex: 1; min-height: 0; overflow: auto; padding: 20px 24px; }
@@ -54,6 +55,20 @@ table.reqs { width: 100%; min-width: 860px; border-collapse: collapse; font-size
 .cut { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .me-t { color: var(--brand-hover); }
 .empty-row { text-align: center; padding: 36px !important; cursor: default; color: var(--text-3); }
+
+/* project list: the start page */
+.page.projects { max-width: 960px; margin: 0 auto; width: 100%; }
+.projects-h { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; margin-bottom: 16px; }
+.projects-h h2 { margin: 0; font-size: 20px; }
+.proj-table { width: 100%; border-collapse: collapse; font-size: 13px; background: var(--white); border: 1px solid var(--line-2); border-radius: var(--r); overflow: hidden; }
+.proj-table th { text-align: left; font-weight: 700; font-size: 11px; text-transform: uppercase; letter-spacing: .04em; color: var(--text-3); padding: 9px 12px; background: var(--surface); border-bottom: 1px solid var(--line); }
+.proj-table td { padding: 10px 12px; border-bottom: 1px solid var(--line-2); vertical-align: middle; }
+.proj-table td small { display: block; margin-top: 2px; }
+.proj-table tbody tr { cursor: pointer; transition: background .1s; }
+.proj-table tbody tr:hover { background: var(--surface-2); }
+.proj-table tbody tr:last-child td { border-bottom: none; }
+.proj-table th:last-child, .proj-table td.row-actions { text-align: right; white-space: nowrap; width: 1%; }
+.proj-table td.row-actions button { margin-left: 6px; }
 .tag.src-api { background: var(--blue-50); color: var(--blue); }
 .tag.src-test { background: var(--gold-50); color: var(--gold); }
 .conv-panel { width: min(620px, 50%); flex: none; border-left: 1px solid var(--line-2); background: var(--white); display: flex; flex-direction: column; min-height: 0; }

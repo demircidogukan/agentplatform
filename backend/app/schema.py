@@ -137,6 +137,20 @@ class Project(Loose):
                     e.targetHandle = "reply_1"
         return self
 
+    @model_validator(mode="after")
+    def _upgrade_knowledge_boxes(self) -> "Project":
+        """"Knowledge" boxes became tools of kind "knowledge" (name and description now come
+        from the knowledge base). Connections stay; "every turn" ones become searches too."""
+        for agent in self.flow.nodes:
+            for box in (agent.data.get("canvas") or {}).get("nodes", []):
+                if box.get("type") != "knowledge":
+                    continue
+                old = box.get("data") or {}
+                box["type"] = "tool"
+                box["data"] = {"kind": "knowledge", "kb_id": old.get("kb_id", ""),
+                               "filters": old.get("filters") or []}
+        return self
+
 
 # ── state variables ───────────────────────────────────────────────────────────
 
@@ -148,6 +162,11 @@ class Variable(Loose):
     type: VarType = "string"
     default: Any = None
     description: str = ""
+
+
+# Every flow box saves what it produced under this name: {{ state.nodes.<box id> }}.
+# Moving a value into a variable is the Set variables box's job.
+OUTPUTS = "nodes"
 
 
 # ── flow node data ────────────────────────────────────────────────────────────
@@ -176,7 +195,6 @@ class AgentData(Loose):
     check_replies: bool = False
     check_tool_calls: bool = False
     stream: bool = True  # send the reply token by token (interactive projects only)
-    write_to: str = ""  # non-interactive projects: the variable that receives the answer
     canvas: Canvas = Field(default_factory=Canvas)
 
 
@@ -188,7 +206,6 @@ class LLMData(Loose):
     include_history: bool = False  # send the conversation before the prompt
     output: Literal["text", "json"] = "text"
     fields: list[OutputField] = Field(default_factory=list)  # output == "json"
-    write_to: str = ""  # output == "text": the variable that receives the text
 
 
 class RouteRow(Loose):
@@ -233,8 +250,6 @@ class SetStateData(Loose):
 class HumanInputData(Loose):
     title: str = "Ask the user"
     prompt: str = ""  # Jinja; sent before waiting (optional)
-    write_to: str = ""  # the variable that receives the answer
-    skip_if_filled: bool = True  # don't ask again once write_to has a value
 
 
 # ── agent canvas data ─────────────────────────────────────────────────────────
@@ -311,11 +326,17 @@ class McpServer(Loose):
     env: list[KeyValue] = Field(default_factory=list)
 
 
+class KnowledgeFilter(Loose):
+    field: str = ""
+    op: Literal["eq", "neq", "in", "not_in", "gt", "gte", "lt", "lte"] = "eq"
+    value: str = ""  # Jinja; an empty result skips the filter
+
+
 class ToolData(Loose):
     title: str = ""
-    name: str
+    name: str = ""
     description: str = ""
-    kind: Literal["mock", "http", "python", "mcp"] = "mock"
+    kind: Literal["mock", "http", "python", "mcp", "knowledge"] = "mock"
     parameters: list[ToolParam] = Field(default_factory=list)
     consequential: bool = False
     # mock
@@ -328,28 +349,16 @@ class ToolData(Loose):
     # mcp
     server: McpServer = Field(default_factory=McpServer)
     mcp_tool: str = ""
-    # http / python / mcp: what the model sees ({{ result }}; empty = the raw result)
+    # knowledge: searches a knowledge base. Its name, description and inputs come from the
+    # base (compiler/tools.py: resolve_tool); empty top_k / threshold = the base's values.
+    kb_id: str = ""
+    top_k: int | None = None
+    threshold: float | None = None
+    filters: list[KnowledgeFilter] = Field(default_factory=list)
+    # http / python / mcp / knowledge: what the model sees ({{ result }}; empty = the raw result)
     # and variable updates that can read {{ result }}
     output: str = ""
     set_state: list[StateUpdate] = Field(default_factory=list)
-
-
-class KnowledgeFilter(Loose):
-    field: str = ""
-    op: Literal["eq", "neq", "in", "not_in", "gt", "gte", "lt", "lte"] = "eq"
-    value: str = ""  # Jinja; an empty result skips the filter
-
-
-class KnowledgeData(Loose):
-    title: str = ""
-    kb_id: str = ""
-    name: str = "search_knowledge"  # tool name in "tool" mode
-    description: str = ""  # tells the model when to search
-    mode: Literal["tool", "auto"] = "tool"
-    query: str = ""  # auto mode: what to search for; empty = what the user said
-    top_k: int = 3
-    threshold: float = 0.3
-    filters: list[KnowledgeFilter] = Field(default_factory=list)
 
 
 class TermEntry(Loose):
@@ -381,7 +390,6 @@ AGENT_NODE_TYPES = {
     "instruction": InstructionData,
     "condition": ConditionData,
     "tool": ToolData,
-    "knowledge": KnowledgeData,
     "glossary": GlossaryData,
     "context_value": ContextValueData,
 }

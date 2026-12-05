@@ -6,10 +6,9 @@ Tool kinds:
   http    calls an HTTP endpoint (URL, headers, query and body are Jinja over args + state)
   python  runs `def run(args, state)` in a separate Python process
   mcp     calls one tool of an MCP server (streamable HTTP, SSE or stdio)
-For http / python / mcp, `output` (Jinja over `result`) is what the model sees, and the
+  knowledge  searches a knowledge base; `result` is {"results": [...]}
+For http / python / mcp / knowledge, `output` (Jinja over `result`) is what the model sees, and the
 variable updates may read `result`.
-
-A Knowledge box in "tool" mode becomes a search tool over its knowledge base.
 """
 
 from __future__ import annotations
@@ -31,7 +30,7 @@ from pydantic import Field, create_model
 
 from instruction_engine import events
 
-from ..schema import KnowledgeData, McpServer, ToolData, ToolParam
+from ..schema import McpServer, ToolData, ToolParam
 from ..templating import base_context, evaluate, render
 from .state import apply_updates
 
@@ -232,14 +231,46 @@ async def call_mcp(data: ToolData, args: dict[str, Any], current: dict[str, Any]
     return result
 
 
-# ── one LangChain tool per box ───────────────────────────────────────────────
+# ── knowledge ────────────────────────────────────────────────────────────────
 
-def _external_runner(data: ToolData, var_types: dict[str, str]):
+def resolve_tool(project_id: str, data: ToolData) -> ToolData:
+    """A knowledge tool filled in from its knowledge base, the one place its name and
+    description are written. Other kinds are returned as they are. KeyError: no such base."""
+    if data.kind != "knowledge":
+        return data
+    from .. import knowledge
+
+    kb = knowledge.get_kb(project_id, data.kb_id)
+    return data.model_copy(update={
+        "name": kb["tool_name"],
+        "title": kb["name"],
+        "description": kb["description"].strip() or f"Search the knowledge base '{kb['name']}' for answers.",
+        "parameters": [ToolParam(name="query", description="What to look up, in the user's words", required=True)],
+        "top_k": data.top_k or kb["top_k"],
+        "threshold": kb["threshold"] if data.threshold is None else data.threshold,
+    })
+
+
+async def search_knowledge(project_id: str, data: ToolData, query: str, current: dict[str, Any]) -> dict[str, Any]:
+    from .. import knowledge
+
+    kb = knowledge.get_kb(project_id, data.kb_id)
+    ctx = base_context(current, query=query, args={"query": query})
+    filters = [{"field": f.field, "op": f.op, "value": render(f.value, ctx)} for f in data.filters]
+    started = time.perf_counter()
+    found = await asyncio.to_thread(knowledge.search, kb, query, filters, data.top_k, data.threshold)
+    events.emit("knowledge", kb=kb["name"], query=query, results=len(found), ms=round((time.perf_counter() - started) * 1000))
+    return {"results": found} if found else {"results": [], "note": "Nothing relevant found."}
+
+
+def _external_runner(data: ToolData, var_types: dict[str, str], project_id: str):
     async def run(args: dict[str, Any], current: dict[str, Any]) -> tuple[str, dict[str, Any], dict[str, Any]]:
         if data.kind == "http":
             result = await call_http(data, args, current)
         elif data.kind == "python":
             result = await asyncio.to_thread(run_python, data.code, args, current, data.timeout)
+        elif data.kind == "knowledge":
+            result = await search_knowledge(project_id, data, args["query"], current)
         else:
             result = await call_mcp(data, args, current)
         updates = apply_updates(data.set_state, current, var_types, args, result=result)
@@ -249,8 +280,9 @@ def _external_runner(data: ToolData, var_types: dict[str, str]):
     return run
 
 
-def build_tool(data: ToolData, var_types: dict[str, str]) -> BaseTool:
-    runner = _mock_runner(data, var_types) if data.kind == "mock" else _external_runner(data, var_types)
+def build_tool(data: ToolData, var_types: dict[str, str], project_id: str = "") -> BaseTool:
+    """`data` has been through resolve_tool."""
+    runner = _mock_runner(data, var_types) if data.kind == "mock" else _external_runner(data, var_types, project_id)
 
     async def run(state: dict, tool_call_id: str, **args: Any) -> Command:
         current = dict(state.get("vars") or {})
@@ -272,40 +304,4 @@ def build_tool(data: ToolData, var_types: dict[str, str]) -> BaseTool:
         description=data.description or data.title or data.name,
         args_schema=_args_model(data.name, data.parameters),
         metadata={"consequential": data.consequential, "kind": data.kind},
-    )
-
-
-# ── knowledge ────────────────────────────────────────────────────────────────
-
-async def search_knowledge(project_id: str, data: KnowledgeData, query: str, current: dict[str, Any]) -> list[dict[str, Any]]:
-    from .. import knowledge
-
-    kb = knowledge.get_kb(project_id, data.kb_id)
-    ctx = base_context(current, query=query)
-    filters = [{"field": f.field, "op": f.op, "value": render(f.value, ctx)} for f in data.filters]
-    started = time.perf_counter()
-    found = await asyncio.to_thread(knowledge.search, kb, query, filters, data.top_k, data.threshold)
-    events.emit("knowledge", kb=kb["name"], query=query, results=len(found), ms=round((time.perf_counter() - started) * 1000))
-    return [{"question": r.get("question"), "answer": r.get("answer"), "score": r.get("score"),
-             **{k: v for k, v in r.items() if k not in ("question", "answer", "score")}} for r in found]
-
-
-def knowledge_tool(project_id: str, data: KnowledgeData) -> BaseTool:
-    async def run(query: str, state: dict, tool_call_id: str) -> Command:
-        try:
-            found = await search_knowledge(project_id, data, query, dict(state.get("vars") or {}))
-            output = json.dumps({"results": found} if found else {"results": [], "note": "Nothing relevant found."},
-                                ensure_ascii=False, default=str)
-        except Exception as exc:
-            output = json.dumps({"error": f"{type(exc).__name__}: {exc}"[:400]})
-        return Command(update={"messages": [ToolMessage(content=output, tool_call_id=tool_call_id, name=data.name)]})
-
-    args = create_model(f"{data.name}_args",
-                        query=(str, Field(..., description="What to look up, in the user's words")),
-                        state=(Annotated[dict, InjectedState], ...),
-                        tool_call_id=(Annotated[str, InjectedToolCallId], ...))
-    return StructuredTool.from_function(
-        coroutine=run, name=data.name,
-        description=data.description or f"Search the knowledge base '{data.title or data.name}' for answers.",
-        args_schema=args, metadata={"kind": "knowledge"},
     )

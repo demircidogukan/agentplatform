@@ -3,6 +3,8 @@
 Every flow box becomes a graph node named by its box id. Router decides where to
 go next with `Command(goto=...)`; every other box follows its drawn
 connections (several connections = parallel branches); a box with none ends the turn.
+A box that runs saves what it produced in vars["nodes"][<box id>] and writes no variable
+(only Set variables, tools and State do).
 A Replies box becomes one graph node per row, so each incoming connection gets its own text.
 Each user message runs the flow once from the State box (as does opening a
 conversation without a message), except when an "Ask the user" box is
@@ -30,6 +32,7 @@ from instruction_engine.prompts import text_of
 
 from ..runtime.models import Models
 from ..schema import (
+    OUTPUTS,
     AgentData,
     HumanInputData,
     LLMData,
@@ -79,6 +82,11 @@ def _ctx(state: FlowState) -> dict[str, Any]:
     return base_context(state.get("vars") or {})
 
 
+def _output(node_id: str, value: Any) -> dict[str, Any]:
+    """The `vars` update that records a box's output; merge_vars keeps the other boxes'."""
+    return {OUTPUTS: {node_id: value}}
+
+
 class FlowBuilder:
     def __init__(self, project: Project, models: Models, runtime_dir: Path) -> None:
         self.project = project
@@ -107,7 +115,9 @@ class FlowBuilder:
         async def run(state: FlowState) -> dict[str, Any]:
             current = state.get("vars") or {}
             defaults = {v.name: coerce(v.default, v.type) for v in data.variables if v.name not in current}
-            return {"vars": defaults} if defaults else {}
+            messages = state.get("messages") or []
+            said = text_of(messages[-1]) if messages and isinstance(messages[-1], HumanMessage) else ""
+            return {"vars": {**defaults, **_output(node.id, said)}}
 
         return run, self.next_of(node.id)
 
@@ -167,11 +177,10 @@ class FlowBuilder:
             before_ids = {m.id for m in before}
             after_ids = {m.id for m in after}
             new_vars = result.get("vars") or {}
-            changed = {k: v for k, v in new_vars.items() if current_vars.get(k, object()) != v}
-            if not interactive and data.write_to:  # later boxes work on the answer
-                answer = next((text_of(m) for m in reversed(after)
-                               if isinstance(m, AIMessage) and m.id not in before_ids and not m.tool_calls), "")
-                changed[data.write_to] = coerce(answer.strip(), self.var_types.get(data.write_to, "string"))
+            changed = {k: v for k, v in new_vars.items() if k != OUTPUTS and current_vars.get(k, object()) != v}
+            answer = next((text_of(m) for m in reversed(after)
+                           if isinstance(m, AIMessage) and m.id not in before_ids and not m.tool_calls), "")
+            changed.update(_output(node.id, answer.strip()))
             return {
                 "messages": [RemoveMessage(id=i) for i in before_ids - after_ids if i]
                 + [m for m in after if m.id not in before_ids],
@@ -220,7 +229,7 @@ class FlowBuilder:
                 kinds = {f.name: f.type for f in data.fields}
                 values = {k: coerce(v, kinds.get(k, "string")) for k, v in values.items()}
                 events.emit("node_output", node=node.id, output=values)
-                return {"vars": values}
+                return {"vars": _output(node.id, values)}
             started = time.perf_counter()
             reply = await model.ainvoke(messages, config)
             usage = getattr(reply, "usage_metadata", None) or {}
@@ -229,10 +238,7 @@ class FlowBuilder:
                         input_tokens=usage.get("input_tokens"), output_tokens=usage.get("output_tokens"))
             text = text_of(reply).strip()
             events.emit("node_output", node=node.id, output=text)
-            update: dict[str, Any] = {}
-            if data.write_to:
-                update["vars"] = {data.write_to: text}
-            return update
+            return {"vars": _output(node.id, text)}
 
         return run, self.next_of(node.id)
 
@@ -313,7 +319,8 @@ class FlowBuilder:
                         events.emit("warning", node=node.id, where="router", route=r.id, error=str(exc))
             label = labels.get(chosen, "else")
             events.emit("route", node=node.id, route=chosen, label=label, why=why or None)
-            return Command(goto=destinations.get(chosen) or END)
+            return Command(update={"vars": _output(node.id, {"route": chosen, "label": label})},
+                           goto=destinations.get(chosen) or END)
 
         return run, [t for ts in destinations.values() for t in ts]
 
@@ -324,7 +331,7 @@ class FlowBuilder:
             current = dict(state.get("vars") or {})
             changed = apply_updates(data.updates, current, self.var_types)
             events.emit("node_output", node=node.id, output=changed)
-            return {"vars": changed} if changed else {}
+            return {"vars": {**changed, **_output(node.id, changed)}}
 
         return run, self.next_of(node.id)
 
@@ -334,25 +341,16 @@ class FlowBuilder:
             if not text:
                 return {}
             events.emit("message", node=box_id, text=text)
-            return {"messages": [AIMessage(content=text, name=box_id)]}
+            return {"messages": [AIMessage(content=text, name=box_id)], "vars": _output(box_id, text)}
 
         return run
 
     def human_input_node(self, node: Node):
         """Two graph nodes: <id> sends the question, <id>__wait pauses until the next message."""
         data = HumanInputData.model_validate(node.data)
-        kind = self.var_types.get(data.write_to, "string")
-
         successors = self.next_of(node.id)
 
-        def answered(state: FlowState) -> bool:
-            value = (state.get("vars") or {}).get(data.write_to)
-            return bool(data.write_to and data.skip_if_filled and value not in (None, "", [], {}))
-
         async def ask(state: FlowState) -> Command:
-            if answered(state):  # already known: go straight on
-                events.emit("skipped", node=node.id, reason=f"{data.write_to} is already set")
-                return Command(goto=successors or END)
             text = render(data.prompt, _ctx(state)).strip()
             update: dict[str, Any] = {}
             if text:
@@ -363,10 +361,7 @@ class FlowBuilder:
         async def wait(state: FlowState) -> dict[str, Any]:
             answer = interrupt({"node": node.id, "prompt": data.prompt})
             text = answer if isinstance(answer, str) else json.dumps(answer, ensure_ascii=False)
-            update: dict[str, Any] = {"messages": [HumanMessage(content=text)]}
-            if data.write_to:
-                update["vars"] = {data.write_to: coerce(text, kind)}
-            return update
+            return {"messages": [HumanMessage(content=text)], "vars": _output(node.id, text)}
 
         return (ask, wait), successors
 

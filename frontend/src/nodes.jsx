@@ -5,7 +5,7 @@ import { describeRows, uid } from './logic.js'
 // ════════════════════════════════════════════════════════════════════════════
 // Box catalogue. Two canvases:
 //   flow   — the project's LangGraph flow (state, agent, llm, router, set_state, replies, human_input, response)
-//   agent  — inside one Agent box: what guides it (instruction, condition, tool, knowledge, …)
+//   agent  — inside one Agent box: what guides it (instruction, condition, tool, glossary, …)
 // Field names match backend/app/schema.py.
 // ════════════════════════════════════════════════════════════════════════════
 
@@ -29,8 +29,8 @@ export const FLOW_DEFS = {
   llm: {
     label: 'LLM call', icon: '✨', color: '#0072c6',
     hint: 'One prompt → text or JSON fields',
-    help: 'Runs one prompt. Text goes to a variable; JSON fields are written to variables of the same name. It never answers the user.',
-    data: () => ({ title: 'LLM call', model: null, system: '', prompt: '', include_history: false, output: 'text', fields: [], write_to: '' }),
+    help: 'Runs one prompt. The text or JSON fields are the box’s output; use Set variables to keep a value in a variable. It never answers the user.',
+    data: () => ({ title: 'LLM call', model: null, system: '', prompt: '', include_history: false, output: 'text', fields: [] }),
   },
   router: {
     label: 'Router', icon: '🔀', color: '#d97706', dots: { in: true, out: false },
@@ -41,14 +41,14 @@ export const FLOW_DEFS = {
   set_state: {
     label: 'Set variables', icon: '🧮', color: '#7c3aed',
     hint: 'Change variables, no AI',
-    help: 'Sets, adds to or computes variables (Jinja formulas over state and the last message), then goes on.',
+    help: 'Sets, adds to, copies (a box output or a variable) or computes variables, then goes on.',
     data: () => ({ title: 'Set variables', updates: [{ variable: '', action: 'set', input: '' }] }),
   },
   human_input: {
     label: 'Ask the user', icon: '✋', color: '#be185d',
     hint: 'Waits for the next message',
-    help: 'Sends the question (optional) and pauses the flow. The next user message is the answer: it is saved to a variable and the flow continues from here instead of from State.',
-    data: () => ({ title: 'Ask the user', prompt: '', write_to: '', skip_if_filled: true }),
+    help: 'Sends the question (optional) and pauses the flow. The next user message is the answer: it is this box’s output and the flow continues from here instead of from State.',
+    data: () => ({ title: 'Ask the user', prompt: '' }),
   },
   replies: {
     label: 'Replies', icon: '🗂️', color: '#0e7490',
@@ -79,7 +79,7 @@ export const AGENT_DEFS = {
   },
   tool: {
     label: 'Tool', icon: '🛠️', color: '#10b981', dots: { in: true, out: false },
-    hint: 'An action it can run: API, MCP, Python or mock',
+    hint: 'An action it can run: API, MCP, Python, mock or knowledge search',
     help: 'Inputs the model fills, and responses checked top to bottom. A response can update variables. Not connected → always available.',
     data: () => ({ title: '', name: 'new_tool', description: '', kind: 'mock', consequential: false, parameters: [],
       cases: [{ label: 'Default', conditions: [], match: 'all', when: '', set_state: [], output: '{"ok": true}' }],
@@ -87,12 +87,6 @@ export const AGENT_DEFS = {
       code: 'def run(args, state):\n    # args: the inputs the model filled in; state: the variables\n    return {"ok": True}\n', timeout: 20,
       server: { transport: 'http', url: '', headers: [], command: '', args: [], env: [] }, mcp_tool: '',
       output: '', set_state: [] }),
-  },
-  knowledge: {
-    label: 'Knowledge', icon: '📚', color: '#0d9488', dots: { in: true, out: false },
-    hint: 'Searches a knowledge base',
-    help: 'As a tool, the agent searches when it needs to (connect it to instructions to offer it only with them). Every turn: the best answers for the message are added to the agent’s context automatically.',
-    data: () => ({ title: '', kb_id: '', name: 'search_knowledge', description: '', mode: 'tool', query: '', top_k: 3, threshold: 0.3, filters: [] }),
   },
   glossary: {
     label: 'Glossary', icon: '🏷️', color: '#64748b', dots: { in: false, out: false },
@@ -136,7 +130,10 @@ function Shell({ id, type, data, selected, children, extraHandles, noTarget, box
       {!noTarget && <Handle type="target" position={Position.Top} isConnectable={dots.in} className={dots.in ? '' : 'dot-off'} />}
       {type !== 'state' && <button className="node-x" title="Delete" onClick={(e) => { e.stopPropagation(); deleteElements({ nodes: [{ id }] }) }}>×</button>}
       <div className="fnode-head"><span className="fnode-icon">{def.icon}</span><span className="fnode-kind">{def.label}</span>
-        {turn && <span className="turn-badge" title={turn.why || 'Took part in the last test-chat turn'}>{turn.label || '✓ This turn'}</span>}</div>
+        <span className="fnode-tail">
+          {turn && <span className="turn-badge" title={turn.why || 'Took part in the last test-chat turn'}>{turn.label || '✓ This turn'}</span>}
+          <span className="fnode-id" title="Node id — use it as state.nodes.<id>">{id}</span>
+        </span></div>
       {data.title && <div className="fnode-title">{data.title}</div>}
       <div className="fnode-body">{children}</div>
       {data._scope && <div className={`fnode-scope ${data._scope.warn ? 'warn' : ''}`}>{data._scope.text}</div>}
@@ -160,15 +157,13 @@ function StateNode(p) {
 function AgentNode(p) {
   const canvas = p.data.canvas || { nodes: [] }
   const count = (t) => canvas.nodes.filter((n) => n.type === t).length
-  const parts = [['instruction', 'instructions'], ['condition', 'conditions'], ['tool', 'tools'], ['knowledge', 'knowledge']]
+  const parts = [['instruction', 'instructions'], ['condition', 'conditions'], ['tool', 'tools']]
     .map(([t, l]) => [count(t), l]).filter(([c]) => c > 0)
   return <Shell {...p} type="agent">
     <Line k="Name"><b>{p.data.name || 'Assistant'}</b></Line>
     <Line k="Model">{p.data._model ? <code>{p.data._model}</code> : <span className="warn">pick one</span>}</Line>
     {p.data.description && <div className="desc"><Pretty text={p.data.description} n={90} /></div>}
-    {p.data._interactive === false
-      ? p.data.write_to && <Line k="Saves to"><span className="pill">{p.data.write_to}</span></Line>
-      : p.data.stream === false && <span className="tag">no streaming</span>}
+    {p.data._interactive !== false && p.data.stream === false && <span className="tag">no streaming</span>}
     <div className="agent-counts">{parts.length ? parts.map(([c, l]) => <span key={l} className="tag">{c} {l}</span>) : <span className="muted">Empty canvas</span>}</div>
     <button className="open-canvas nodrag" onClick={(e) => { e.stopPropagation(); p.data._open?.(p.id) }}>Open canvas ↘</button>
   </Shell>
@@ -176,12 +171,9 @@ function AgentNode(p) {
 
 function LLMNode(p) {
   const d = p.data
-  const where = d.output === 'json'
-    ? <Line k="Writes">{(d.fields || []).map((f) => <span key={f.name} className="pill">{f.name}</span>)}</Line>
-    : <Line k="Result">{d.write_to ? <span className="pill">{d.write_to}</span> : <span className="muted">—</span>}</Line>
   return <Shell {...p} type="llm">
     <div className="desc"><Pretty text={d.prompt} n={90} /></div>
-    {where}
+    {d.output === 'json' && <Line k="Output">{(d.fields || []).map((f) => <span key={f.name} className="pill">{f.name}</span>)}</Line>}
   </Shell>
 }
 
@@ -206,7 +198,7 @@ function RouterNode(p) {
 function SetStateNode(p) {
   const ups = (p.data.updates || []).filter((u) => u.variable)
   return <Shell {...p} type="set_state">
-    {ups.length ? ups.slice(0, 5).map((u, i) => <Line key={i} k={u.variable}>{u.action === 'add' ? `+ ${u.input}` : u.action === 'formula' ? <code>{clip(String(u.input ?? ''), 40)}</code> : `= ${u.input ?? ''}`}</Line>)
+    {ups.length ? ups.slice(0, 5).map((u, i) => <Line key={i} k={u.variable}>{u.action === 'add' ? `+ ${u.input}` : u.action === 'copy' ? <code>{clip(`← ${String(u.input ?? '').replace(/^state\./, '')}`, 40)}</code> : u.action === 'formula' ? <code>{clip(String(u.input ?? ''), 40)}</code> : `= ${u.input ?? ''}`}</Line>)
       : <div className="warn">Nothing to set yet</div>}
   </Shell>
 }
@@ -215,8 +207,6 @@ function HumanInputNode(p) {
   const d = p.data
   return <Shell {...p} type="human_input">
     {d.prompt ? <Line k="Asks"><span className="quote">“<Pretty text={d.prompt} n={90} />”</span></Line> : <div className="muted">Waits without asking</div>}
-    <Line k="Saves to">{d.write_to ? <span className="pill">{d.write_to}</span> : <span className="muted">— (only in the history)</span>}</Line>
-    {d.write_to && d.skip_if_filled !== false && <div className="tiny">Skipped once {d.write_to} has a value</div>}
   </Shell>
 }
 
@@ -282,7 +272,7 @@ function ConditionNode(p) {
   </Shell>
 }
 
-export const TOOL_KINDS = { mock: 'Mock responses', http: 'HTTP request', python: 'Python code', mcp: 'MCP server' }
+export const TOOL_KINDS = { mock: 'Mock responses', http: 'HTTP request', python: 'Python code', mcp: 'MCP server', knowledge: 'Knowledge search' }
 
 function ToolNode(p) {
   const d = p.data
@@ -301,16 +291,6 @@ function ToolNode(p) {
     {kind === 'mcp' && <Line k="Calls"><code>{d.mcp_tool || d.name}</code> <span className="muted">on {clip(d.server?.transport === 'stdio' ? d.server?.command : d.server?.url, 36) || '—'}</span></Line>}
     {updates.length > 0 && <Line k="Updates">{updates.map((v) => <span key={v} className="pill">{v}</span>)}</Line>}
     {d.consequential && <span className="tag hi">asks before running</span>}
-  </Shell>
-}
-
-function KnowledgeNode(p) {
-  const d = p.data
-  const kb = d._kb
-  return <Shell {...p} type="knowledge" data={{ ...d, title: d.title || kb?.name }}>
-    <Line k="Base">{kb ? <>{kb.name} <span className="muted">· {kb.count} records</span></> : <span className="warn">{d.kb_id ? 'not found' : 'pick one'}</span>}</Line>
-    <Line k="How">{d.mode === 'auto' ? 'searched every turn' : <>tool <code>{d.name}</code></>}</Line>
-    {(d.filters || []).filter((f) => f.field).length > 0 && <Line k="Filters">{d.filters.filter((f) => f.field).map((f) => f.field).join(', ')}</Line>}
   </Shell>
 }
 
@@ -334,7 +314,7 @@ function ContextValueNode(p) {
 export const nodeTypes = {
   state: StateNode, agent: AgentNode, llm: LLMNode, router: RouterNode, response: ResponseNode, replies: RepliesNode,
   set_state: SetStateNode, human_input: HumanInputNode,
-  instruction: InstructionNode, condition: ConditionNode, tool: ToolNode, knowledge: KnowledgeNode,
+  instruction: InstructionNode, condition: ConditionNode, tool: ToolNode,
   glossary: GlossaryNode, context_value: ContextValueNode,
 }
 
@@ -343,7 +323,7 @@ export const nodeTypes = {
 export const EDGE_KINDS = {
   next: { label: '', color: '#808086', help: 'Runs next' },
   route: { label: '', color: '#d97706', help: 'Runs when the router picks this route' },
-  uses: { label: 'uses', color: '#10b981', help: 'The instruction may call this tool or search this knowledge' },
+  uses: { label: 'uses', color: '#10b981', help: 'The instruction may call this tool' },
   only_when: { label: 'only when', color: '#f59e0b', help: 'The instruction applies only while the condition holds' },
   and: { label: 'and', color: '#f59e0b', help: 'The lower condition counts only while the upper one holds too' },
   requires: { label: 'after', color: '#0ea5e9', help: 'The lower instruction applies only while the upper one does' },
@@ -354,7 +334,6 @@ export const EDGE_KINDS = {
 export const LINK_KINDS = ['requires', 'triggers', 'blocks', 'overrides']
 
 const RULES = ['instruction', 'condition']
-const TOOLS = ['tool', 'knowledge']
 
 // What a connection between two agent-canvas boxes means (mirrors compiler/agent_canvas.py).
 export function agentEdgeMeaning(a, b) {
@@ -363,7 +342,7 @@ export function agentEdgeMeaning(a, b) {
     if (a === 'condition' || b === 'condition') return 'only_when'
     return 'link'
   }
-  if ((RULES.includes(a) && TOOLS.includes(b)) || (RULES.includes(b) && TOOLS.includes(a))) return 'uses'
+  if ((RULES.includes(a) && b === 'tool') || (RULES.includes(b) && a === 'tool')) return 'uses'
   return null
 }
 
@@ -435,11 +414,6 @@ export function scopeOf(node, nodes, edges) {
       return on.length ? { text: `Switches: ${list(on)}` } : { text: '⚠ Not connected to anything', warn: true }
     }
     case 'tool': {
-      const by = linked.filter((n) => RULES.includes(n.type))
-      return by.length ? { text: `Offered with: ${list(by)}` } : { text: '🌐 Always available' }
-    }
-    case 'knowledge': {
-      if (node.data.mode === 'auto') return { text: '🌐 Searched for every message' }
       const by = linked.filter((n) => RULES.includes(n.type))
       return by.length ? { text: `Offered with: ${list(by)}` } : { text: '🌐 Always available' }
     }

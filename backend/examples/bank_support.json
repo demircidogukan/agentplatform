@@ -81,7 +81,6 @@
         "data": {
           "title": "First turn?",
           "mode": "rules",
-          "write_to": "",
           "routes": [
             {
               "id": "opened",
@@ -128,12 +127,11 @@
         "data": {
           "title": "What is it about?",
           "mode": "llm",
-          "write_to": "topic",
           "routes": [
             {
               "id": "cards",
               "label": "Cards",
-              "description": "lost, stolen or blocked cards, card status, card limits"
+              "description": "lost, stolen or blocked cards, card status, card limits, card transactions and spending"
             },
             {
               "id": "other",
@@ -241,6 +239,73 @@
                     }
                   ]
                 }
+              },
+              {
+                "id": "i_activity",
+                "type": "instruction",
+                "data": {
+                  "title": "Spending and limits",
+                  "when": "the customer asks about recent transactions, spending, card limits or available credit",
+                  "then": "Get the card id from list_cards, then answer from get_recent_transactions or get_card_limits. Do not guess amounts."
+                }
+              },
+              {
+                "id": "t_tx",
+                "type": "tool",
+                "data": {
+                  "kind": "mcp",
+                  "name": "get_recent_transactions",
+                  "description": "A card's latest transactions, newest first.",
+                  "parameters": [
+                    {
+                      "name": "card_id",
+                      "type": "string",
+                      "description": "Card id from list_cards",
+                      "required": true
+                    },
+                    {
+                      "name": "count",
+                      "type": "integer",
+                      "description": "How many to return (default 5)",
+                      "required": false
+                    }
+                  ],
+                  "server": {
+                    "transport": "http",
+                    "url": "http://127.0.0.1:8100/mcp",
+                    "headers": [],
+                    "command": "",
+                    "args": [],
+                    "env": []
+                  },
+                  "mcp_tool": "get_recent_transactions"
+                }
+              },
+              {
+                "id": "t_limits",
+                "type": "tool",
+                "data": {
+                  "kind": "mcp",
+                  "name": "get_card_limits",
+                  "description": "A card's credit limit, available amount and daily ATM limit.",
+                  "parameters": [
+                    {
+                      "name": "card_id",
+                      "type": "string",
+                      "description": "Card id from list_cards",
+                      "required": true
+                    }
+                  ],
+                  "server": {
+                    "transport": "http",
+                    "url": "http://127.0.0.1:8100/mcp",
+                    "headers": [],
+                    "command": "",
+                    "args": [],
+                    "env": []
+                  },
+                  "mcp_tool": "get_card_limits"
+                }
               }
             ],
             "edges": [
@@ -258,6 +323,21 @@
                 "id": "e3",
                 "source": "c_blocked",
                 "target": "i_blocked"
+              },
+              {
+                "id": "e_mcp1",
+                "source": "i_activity",
+                "target": "t_list"
+              },
+              {
+                "id": "e_mcp2",
+                "source": "i_activity",
+                "target": "t_tx"
+              },
+              {
+                "id": "e_mcp3",
+                "source": "i_activity",
+                "target": "t_limits"
               }
             ]
           }

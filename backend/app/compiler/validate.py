@@ -13,9 +13,9 @@ from ..runtime.models import (CONVERSATION, DECISION, EMBEDDING, ENGINE_ROLES, R
 from ..schema import (
     AGENT_NODE_TYPES,
     FLOW_NODE_TYPES,
+    OUTPUTS,
     AgentData,
     HumanInputData,
-    KnowledgeData,
     LLMData,
     Project,
     RepliesData,
@@ -26,7 +26,7 @@ from ..schema import (
 )
 from ..templating import check_syntax
 from .agent_canvas import edge_meaning
-from .tools import RESERVED_PARAMS
+from .tools import RESERVED_PARAMS, resolve_tool
 
 IDENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 NODE_ID = re.compile(r"^[A-Za-z0-9_-]+$")
@@ -111,6 +111,8 @@ def validate(project: Project, models: Models | None = None) -> list[Issue]:
         for v in typed[entries[0].id].variables:
             if not IDENT.match(v.name or ""):
                 err(f"Variable name '{v.name}' must be letters, digits and _", entries[0].id)
+            if v.name == OUTPUTS:
+                err(f"'{OUTPUTS}' is taken: box outputs are saved there", entries[0].id)
             if v.name in variables:
                 err(f"Variable '{v.name}' is declared twice", entries[0].id)
             variables.add(v.name)
@@ -123,9 +125,7 @@ def validate(project: Project, models: Models | None = None) -> list[Issue]:
                             kinds=ROLE_KINDS[role], required=False, decisions_api=role == "relevance")
             if (msg := check_syntax(data.description)):
                 err(f"Description: {msg}", nid)
-            issues += _agent_issues(nid, data, variables, models)
-            if not project.interactive and data.write_to and data.write_to not in variables:
-                warn(f"Saves to '{data.write_to}', which is not declared on State", nid)
+            issues += _agent_issues(nid, data, variables, models, project.id)
         elif isinstance(data, LLMData):
             check_model(data.model, nid)
             for label, text in (("System", data.system), ("Prompt", data.prompt)):
@@ -137,8 +137,6 @@ def validate(project: Project, models: Models | None = None) -> list[Issue]:
                 for f in data.fields:
                     if not IDENT.match(f.name or ""):
                         err(f"Field name '{f.name}' must be letters, digits and _", nid)
-            elif not data.write_to:
-                warn("The result goes nowhere: pick a variable", nid)
             if nodes[nid].data.get("send_to_chat") and data.output == "text":
                 err("An LLM call can no longer answer the user: use an Agent or a fixed reply", nid)
         elif isinstance(data, SetStateData):
@@ -171,8 +169,6 @@ def validate(project: Project, models: Models | None = None) -> list[Issue]:
         elif isinstance(data, HumanInputData):
             if (msg := check_syntax(data.prompt)):
                 err(f"Question: {msg}", nid)
-            if data.write_to and data.write_to not in variables:
-                warn(f"Saves to '{data.write_to}', which is not declared on State", nid)
         elif isinstance(data, RouterData):
             if data.mode == "llm":
                 check_model(data.model, nid, kinds=("decision",), decisions_api=True)
@@ -259,7 +255,8 @@ def _shape_issues(project: Project, nodes: dict, out_edges: dict[str, list]) -> 
     return issues
 
 
-def _agent_issues(nid: str, data: AgentData, variables: set[str], models: Models) -> list[Issue]:
+def _agent_issues(nid: str, data: AgentData, variables: set[str], models: Models,
+                  project_id: str) -> list[Issue]:
     issues: list[Issue] = []
 
     def err(msg: str, sub: str | None = None) -> None:
@@ -281,6 +278,12 @@ def _agent_issues(nid: str, data: AgentData, variables: set[str], models: Models
             err(f"Invalid settings: {exc.errors()[0]['msg']}", b.id)
             continue
         if isinstance(d, ToolData):
+            if d.kind == "knowledge":
+                try:
+                    d = resolve_tool(project_id, d)
+                except KeyError:
+                    err("The knowledge base of this tool no longer exists: remove the tool", b.id)
+                    continue
             if not IDENT.match(d.name or ""):
                 err("Tool name must be letters, digits and _", b.id)
             elif d.name in tool_names:
@@ -321,17 +324,6 @@ def _agent_issues(nid: str, data: AgentData, variables: set[str], models: Models
             for u in d.set_state + [u for c in d.cases for u in c.set_state]:
                 if u.variable and u.variable not in variables:
                     warn(f"Updates '{u.variable}', which is not declared on State", b.id)
-        elif isinstance(d, KnowledgeData):
-            if not d.kb_id:
-                err("Pick a knowledge base", b.id)
-            if d.mode == "tool":
-                if not IDENT.match(d.name or ""):
-                    err("Search tool name must be letters, digits and _", b.id)
-                elif d.name in tool_names:
-                    err(f"Two tools are called '{d.name}'", b.id)
-                tool_names[d.name] = b.id
-            elif (msg := check_syntax(d.query)):
-                err(f"Query: {msg}", b.id)
         elif b.type == "instruction" and not (b.data.get("when") or b.data.get("then")):
             warn("Empty instruction: it is ignored", b.id)
         elif b.type == "condition":

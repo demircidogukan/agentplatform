@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import {
   Background, ControlButton, Controls, MarkerType, MiniMap, ReactFlow, ReactFlowProvider,
   useReactFlow,
@@ -17,10 +17,11 @@ import KnowledgeModal from './KnowledgeModal.jsx'
 import Requests from './Requests.jsx'
 import Tests from './Tests.jsx'
 import ApiDocs from './ApiDocs.jsx'
+import ProjectList from './ProjectList.jsx'
+import ProjectSwitcher from './ProjectSwitcher.jsx'
 import { flowLayout, layout, needsLayout } from './layout.js'
-import { uid, variablesOf } from './logic.js'
+import { uid, nextNodeId, variablesOf, outputsOf, toolView } from './logic.js'
 
-const AGENT_SETTINGS = '__agent'
 const EMPTY = { nodes: [], edges: [] }
 
 // ── the project document ↔ what React Flow shows ────────────────────────────
@@ -41,6 +42,14 @@ const cleanEdge = (e) => {
 }
 const cleanCanvas = (c) => ({ nodes: (c?.nodes || []).map(cleanNode), edges: (c?.edges || []).map(cleanEdge) })
 
+// A removed route takes its dot with it, so its connection would stay in the project unseen.
+function dropDeadRouteEdges(c) {
+  const handles = new Map(c.nodes.filter((n) => n.type === 'router')
+    .map((n) => [n.id, new Set([...(n.data.routes || []).map((r) => r.id), 'else'])]))
+  const edges = c.edges.filter((e) => !handles.has(e.source) || handles.get(e.source).has(e.sourceHandle))
+  return edges.length === c.edges.length ? c : { ...c, edges }
+}
+
 // What is saved: no React Flow view state (selected, measured…), agent canvases cleaned too.
 function toSaved(p) {
   const flow = cleanCanvas(p.flow)
@@ -53,6 +62,11 @@ const VIEWS = [
   { id: 'tests', ico: '🧪', label: 'Tests' },
   { id: 'api', ico: '🔌', label: 'API' },
   { id: 'requests', ico: '📜', label: 'Requests' },
+]
+// Same bar as the views, but these open a dialog over the current view.
+const DIALOGS = [
+  { id: 'kbs', ico: '📚', label: 'Knowledge', title: 'Knowledge bases of this project' },
+  { id: 'models', ico: '⚙️', label: 'Models', title: 'The model list every project picks from' },
 ]
 
 // Hand-written projects may have no positions: lay them out once on open.
@@ -103,20 +117,22 @@ function Studio() {
   const [projects, setProjects] = useState([])
   const [project, setProject] = useState(null)
   const [level, setLevel] = useState(null)        // agent box whose canvas is open; null = the flow
-  const [selected, setSelected] = useState(null)  // box id on the open canvas, or AGENT_SETTINGS
+  const [selected, setSelected] = useState(null)  // box id on the open canvas
   const [dirty, setDirty] = useState(false)
   const [issues, setIssues] = useState([])
   const [turn, setTurn] = useState(null)          // the last test-chat turn, lit on the canvas
   const [modal, setModal] = useState(null)
   const [toast, setToast] = useState('')
   const [chatOpen, setChatOpen] = useState(true)
+  const [tab, setTab] = useState('editor')       // right panel while a box is selected: editor | chat
+  useEffect(() => { setTab('editor') }, [selected])
   const [fitPending, setFitPending] = useState(false)
   const [view, setView] = useState('flow')        // flow | tests | api | requests
   const [catalog, setCatalog] = useState({ models: [], keys: {}, builtin: {} })  // the studio's model list
   const [kbs, setKbs] = useState([])
   const [showConv, setShowConv] = useState(null)  // conversation to open on the Requests page
+  const [onList, setOnList] = useState(true)      // the project list (the start page) instead of the editor
   const flow = useReactFlow()
-  const importInput = useRef(null)
 
   const reloadProjects = () => api.projects().then(setProjects).catch((e) => setToast(`Backend not reachable: ${e.message}`))
   useEffect(() => { reloadProjects(); api.models().then(setCatalog).catch(() => {}) }, [])
@@ -130,15 +146,15 @@ function Studio() {
 
   async function open(id, force = false) {
     if (!force && dirty && !confirm('You have unsaved changes. Switch anyway?')) return
-    const p = withLayout(await api.project(id))
-    setProject(p); setLevel(null); setSelected(null); setDirty(false); setTurn(null); setShowConv(null)
-    localStorage.setItem('project', id)
+    const saved = withLayout(await api.project(id))
+    const flow = dropDeadRouteEdges(saved.flow)
+    const p = { ...saved, flow }
+    // Dirty when a leftover connection was dropped, so that saving fixes the stored project.
+    setProject(p); setLevel(null); setSelected(null); setDirty(flow !== saved.flow); setTurn(null); setShowConv(null); setOnList(false)
     reloadKbs(id)
     api.validate(id).then((r) => setIssues(r.issues)).catch(() => setIssues([]))
     setFitPending(true)
   }
-  useEffect(() => { const last = localStorage.getItem('project'); if (last) open(last, true).catch(() => localStorage.removeItem('project')) }, [])  // eslint-disable-line react-hooks/exhaustive-deps
-
   // Esc closes the box editor (a modal on top keeps it).
   useEffect(() => {
     if (!selected || modal) return
@@ -203,7 +219,7 @@ function Studio() {
     const defs = level ? AGENT_DEFS : FLOW_DEFS
     if (!type || !defs[type]) return
     const position = flow.screenToFlowPosition({ x: e.clientX - 125, y: e.clientY - 20 })
-    const id = uid(type)
+    const id = nextNodeId(canvas.nodes, type)
     edit((c) => {
       // An agent or Replies box can only go to the Response block: connect it right away.
       const end = !level && interactive && (type === 'agent' || type === 'replies') && c.nodes.find((n) => n.type === 'response')
@@ -214,17 +230,18 @@ function Studio() {
       }
     })
     setSelected(id)
-  }, [flow, edit, level, interactive])
+  }, [flow, edit, level, interactive, canvas.nodes])
 
   const updateNode = useCallback((id, patch) => {
-    if (id === level) {  // agent settings while its canvas is open
+    if (id === level) {  // the agent itself, edited from inside its canvas
       setProject((p) => ({ ...p, flow: { ...p.flow, nodes: p.flow.nodes.map((n) => (n.id === id ? { ...n, data: { ...n.data, ...patch } } : n)) } }))
       setDirty(true)
       return
     }
     edit((c) => {
       const nodes = c.nodes.map((n) => (n.id === id ? { ...n, data: { ...n.data, ...patch } } : n))
-      // Connections to a removed reply go with it.
+      // Connections from a removed route or to a removed reply go with it.
+      if (!level && patch.routes) return dropDeadRouteEdges({ ...c, nodes })
       if (level || !patch.replies) return { ...c, nodes }
       const rows = new Set(patch.replies.map((r) => r.id))
       return { ...c, nodes, edges: c.edges.filter((e) => e.target !== id || rows.has(e.targetHandle)) }
@@ -268,41 +285,52 @@ function Studio() {
     setModal(null); await reloadProjects(); await open(p.id, true)
   }
 
-  async function deleteProject() {
-    if (!confirm(`Delete “${project.name}”? Its conversations stay in the database but the flow is gone.`)) return
-    await api.deleteProject(project.id)
-    localStorage.removeItem('project')
-    setProject(null); setDirty(false); reloadProjects()
+  function backToList() {
+    if (dirty && !confirm('You have unsaved changes. Leave anyway?')) return
+    setProject(null); setDirty(false); setLevel(null); setSelected(null); setTurn(null); setShowConv(null); setOnList(true)
+    reloadProjects()
   }
 
-  function exportProject() {
-    const url = URL.createObjectURL(new Blob([JSON.stringify(toSaved(project), null, 2)], { type: 'application/json' }))
-    const a = document.createElement('a')
-    a.href = url
-    a.download = `${project.id}.json`
-    a.click()
-    setTimeout(() => URL.revokeObjectURL(url), 1000)
+  async function deleteProject(id, name) {
+    if (!confirm(`Delete “${name}”? Its conversations stay in the database but the flow is gone.`)) return
+    try {
+      await api.deleteProject(id)
+      if (project?.id === id) { setProject(null); setDirty(false); setOnList(true) }
+      reloadProjects()
+    } catch (e) { setToast(`Delete failed: ${e.message}`) }
   }
 
-  async function importProject(e) {
-    const file = e.target.files[0]
-    e.target.value = ''
-    if (!file) return
-    if (dirty && !confirm('You have unsaved changes. Import and switch anyway?')) return
+  async function exportProject(id) {
+    try {
+      const p = await api.project(id)
+      const url = URL.createObjectURL(new Blob([JSON.stringify(p, null, 2)], { type: 'application/json' }))
+      const a = document.createElement('a')
+      a.href = url
+      a.download = `${id}.json`
+      a.click()
+      setTimeout(() => URL.revokeObjectURL(url), 1000)
+    } catch (e) { setToast(`Export failed: ${e.message}`) }
+  }
+
+  async function importProject(file) {
     try {
       let data
       try { data = JSON.parse((await file.text()).replace(/^﻿/, '')) } catch { throw new Error('The file is not valid JSON.') }
       if (!data?.flow) throw new Error('Not a project file (no "flow").')
-      const p = await api.createProject(data.name || file.name.replace(/\.json$/, ''), data.interactive !== false)
-      await api.saveProject(p.id, { ...data, id: p.id })
-      await reloadProjects(); await open(p.id, true)
-      setToast(`Imported “${data.name || p.id}”.`)
+      const name = window.prompt('Name for the imported project:', data.name || file.name.replace(/\.json$/, ''))?.trim()
+      if (!name) return
+      const p = await api.createProject(name, data.interactive !== false)
+      await api.saveProject(p.id, { ...data, id: p.id, name })
+      await reloadProjects()
+      setToast(`Imported “${name}”.`)
     } catch (err) { alert(`Import failed: ${err.message}`) }
   }
 
   // ── what React Flow draws ──────────────────────────────────────────────────
 
   const variables = useMemo(() => (project ? variablesOf(project) : []), [project])
+  // What templates and conditions can read: the variables and every box's output.
+  const readable = useMemo(() => [...variables, ...outputsOf(project)], [variables, project])
   // The state panel edits the State box's variables.
   const setVariables = useCallback((vars) => {
     setProject((p) => ({ ...p, flow: { ...p.flow, nodes: p.flow.nodes.map((n) => (n.type === 'state' ? { ...n, data: { ...n.data, variables: vars } } : n)) } }))
@@ -324,7 +352,7 @@ function Studio() {
     }
     if (level && agentTurn) {
       if (agentTurn.selected[n.id] !== undefined) t = { label: '✓ applied', why: agentTurn.selected[n.id] }
-      else if ((n.type === 'tool' || n.type === 'knowledge') && agentTurn.tools.has(n.data.name)) t = { label: '✓ called' }
+      else if (n.type === 'tool' && agentTurn.tools.has(toolView(n.data, kbById).name)) t = { label: '✓ called' }
     }
     return {
       ...n,
@@ -333,7 +361,6 @@ function Studio() {
         ...n.data, _issues: mine, _turn: t,
         ...(level ? { _scope: scopeOf(n, canvas.nodes, canvas.edges), _setBy: setters(n, canvas.nodes) } : {}),
         ...(n.type === 'agent' ? { _open: openCanvas, _interactive: interactive, _model: catalog.models.find((m) => m.id === n.data.model)?.model } : {}),
-        ...(n.type === 'knowledge' ? { _kb: kbById[n.data.kb_id] } : {}),
       },
     }
   }), [canvas, issues, level, turn, agentTurn, openCanvas, kbById, interactive, catalog])
@@ -380,7 +407,7 @@ function Studio() {
           const routeOk = a?.type !== 'router' || turn.routes[e.source] === e.sourceHandle
           lit = ran && routeOk ? 'new' : 'off'
         } else if (agentTurn) {
-          const on = (id) => agentTurn.selected[id] !== undefined || (['tool', 'knowledge'].includes(byId[id]?.type) && agentTurn.tools.has(byId[id].data.name))
+          const on = (id) => agentTurn.selected[id] !== undefined || (byId[id]?.type === 'tool' && agentTurn.tools.has(toolView(byId[id].data, kbById).name))
           lit = on(e.source) && on(e.target) ? 'new' : 'off'
         }
       }
@@ -388,7 +415,7 @@ function Studio() {
       const anchor = !level && b?.type === 'response' ? { targetHandle: `in:${e.source}` } : {}
       return { ...e, ...anchor, type: 'labeled', markerEnd: { type: MarkerType.ArrowClosed, color }, data: { ...e.data, kind, label, onKind, lane, turn: lit, smooth: !level } }
     })
-  }, [canvas, level, turn, agentTurn, setEdgeKind])
+  }, [canvas, level, turn, agentTurn, setEdgeKind, kbById])
 
   // Tools already set up in other agents of this project, offered with one click.
   const toolCatalog = useMemo(() => {
@@ -398,62 +425,58 @@ function Studio() {
     return [...seen.values()]
   }, [project, level])
   const flowNode = (id) => project?.flow.nodes.find((n) => n.id === id)
-  const editing = selected === AGENT_SETTINGS ? flowNode(level) : canvas.nodes.find((n) => n.id === selected)
-  const editingView = editing && (selected === AGENT_SETTINGS
-    ? { ...editing, data: { ...editing.data, _issues: issues.filter((i) => i.node === level && !i.agent_node) } }
-    : viewNodes.find((n) => n.id === selected))
+  const editingView = viewNodes.find((n) => n.id === selected)
   // Box titles of the flow and of every agent canvas (instructions, tools…), by id.
   const titles = useMemo(() => {
     const out = {}
-    const add = (n) => { out[n.id] = n.data?.title || n.data?.name || n.data?.when || ALL_DEFS[n.type]?.label || n.id }
+    const add = (n) => { const d = n.type === 'tool' ? toolView(n.data, kbById) : n.data; out[n.id] = d?.title || d?.name || d?.when || ALL_DEFS[n.type]?.label || n.id }
     for (const n of project?.flow.nodes || []) {
       add(n)
       for (const x of n.type === 'agent' ? n.data.canvas?.nodes || [] : []) add(x)
     }
     return out
-  }, [project])
+  }, [project, kbById])
   const titleOf = useCallback((id) => titles[id] || id, [titles])
   const globalIssues = issues.filter((i) => !i.node && i.level === 'error')
   const errorCount = issues.filter((i) => i.level === 'error').length
   const defs = level ? AGENT_DEFS : FLOW_DEFS
   const hasState = project?.flow.nodes.some((n) => n.type === 'state')
   const hasResponse = project?.flow.nodes.some((n) => n.type === 'response')
-  const ctx = { interactive, variables, models: catalog.models, catalog, kbs, openKbs: () => setModal('kbs'), openCanvas }
+  const ctx = { interactive, variables, readable, models: catalog.models, catalog, kbs, openKbs: () => setModal('kbs'), openCanvas }
+
+  // One panel on the right: the selected box's settings and the test chat take turns in it.
+  const showEditor = !!editingView && tab === 'editor'
+  const panelOpen = chatOpen || !!editingView
+  const chatShown = panelOpen && !showEditor
+  const openChat = () => { setChatOpen(true); setTab('chat') }
+  const closeChat = () => { setChatOpen(false); setSelected(null) }
 
   return <div className="app">
     <header>
       <div className="h-left">
         <b className="logo"><span className="logo-mark">A</span><span className="logo-text">Agent Studio</span></b>
-        <select value={project?.id || ''} onChange={(e) => e.target.value && open(e.target.value)}>
-          <option value="">Choose a project…</option>
-          {projects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
-        </select>
-        <button className="icon-btn" onClick={() => setModal('new')} title="New project" aria-label="New project">+</button>
-        <button className="io-btn" onClick={() => importInput.current.click()} title="Create a project from a JSON file">⬆<span className="io-label"> Import</span></button>
-        {project && <button className="io-btn" onClick={exportProject} title="Download as JSON (API keys are not included)">⬇<span className="io-label"> Export</span></button>}
-        {project && <button className="io-btn danger" onClick={deleteProject} title="Delete this project">🗑</button>}
-        <input ref={importInput} type="file" accept=".json,application/json" onChange={importProject} hidden />
+        {project && !onList && <ProjectSwitcher projects={projects} project={project} onOpen={open} onAll={backToList} onNew={() => setModal('new')} />}
       </div>
-      {project ? <nav className="views">{VIEWS.map((v) => <button key={v.id} className={view === v.id ? 'on' : ''} onClick={() => setView(v.id)} title={v.label}>
+      {project && !onList ? <nav className="views">{VIEWS.map((v) => <button key={v.id} className={view === v.id ? 'on' : ''} onClick={() => setView(v.id)} title={v.label}>
         <span className="v-ico">{v.ico}{v.id === 'flow' && errorCount > 0 && <span className="v-badge">{errorCount}</span>}</span><span className="v-label">{v.label}</span>
-      </button>)}</nav> : <div />}
-      <div className="h-right">{project && <>
+      </button>)}
+        <span className="v-sep" />
+        {DIALOGS.map((d) => <button key={d.id} className={modal === d.id ? 'on' : ''} onClick={() => setModal(d.id)} title={d.title}>
+          <span className="v-ico">{d.ico}</span><span className="v-label">{d.label}</span>
+        </button>)}
+      </nav> : <div />}
+      <div className="h-right">{project && !onList && <>
         {errorCount > 0 && <span className="status error" title={issues.filter((i) => i.level === 'error').map((i) => i.message).join('\n')}>⚠ {errorCount} error{errorCount > 1 ? 's' : ''}</span>}
-        <button onClick={() => setModal('kbs')} title="Knowledge bases of this project">📚 Knowledge</button>
-        <button onClick={() => setModal('models')} title="The model list every project picks from">⚙ Models</button>
         <button className={dirty ? 'primary' : 'saved'} onClick={save} disabled={!dirty}>{dirty ? 'Save' : '✓ Saved'}</button>
-        {view === 'flow' && <button className={`chat-toggle ${chatOpen ? 'on' : ''}`} onClick={() => setChatOpen((o) => !o)}>💬 Test chat</button>}
+        {view === 'flow' && <button className={`chat-toggle ${chatShown ? 'on' : ''}`} onClick={chatShown ? closeChat : openChat}>💬 Test chat</button>}
       </>}</div>
     </header>
 
     {globalIssues.length > 0 && <div className="banner">{globalIssues.map((e, i) => <div key={i}>⚠ {e.message}</div>)}</div>}
     {toast && <div className="toast">{toast}</div>}
 
-    {!project ? <div className="welcome">
-      <h2>Agent flows on LangGraph</h2>
-      <p>Draw a flow of agents, LLM calls and routers. Inside each agent, draw the instructions, conditions and tools that guide it. Try it in the chat on the right.</p>
-      <button className="primary" onClick={() => setModal('new')}>+ New project</button>
-    </div> : view === 'tests' ? <Tests projectId={project.id} dirty={dirty} onSave={save} models={catalog.models}
+    {onList || !project ? <ProjectList projects={projects} onOpen={open} onNew={() => setModal('new')} onImport={importProject} onExport={exportProject} onDelete={deleteProject} />
+      : view === 'tests' ? <Tests projectId={project.id} dirty={dirty} onSave={save} models={catalog.models}
         onShowConversation={(cid) => { setShowConv(cid); setView('requests') }} />
       : view === 'api' ? <ApiDocs projectId={project.id} dirty={dirty} onShowRequests={() => setView('requests')} />
       : view === 'requests' ? <Requests projectId={project.id} openConversation={showConv} onOpened={() => setShowConv(null)} />
@@ -464,21 +487,16 @@ function Studio() {
           onDragStart={(e) => { e.dataTransfer.setData('application/reactflow', type); e.dataTransfer.effectAllowed = 'move' }}>
           <span className="pal-ico">{def.icon}</span><div className="grow"><b>{def.label}</b><small>{def.hint}</small></div><i className="pal-grip">⋮⋮</i>
         </div>)}
-        <div className="legend">
-          <div className="sub">How it runs</div>
-          <div className="tiny">Every user message runs the flow from State. {interactive ? 'Only an agent or a fixed reply answers the user; an agent ends the turn and there is one agent per path.' : 'Not interactive: one input, one run, nothing talks to a user.'} Boxes with several outgoing connections run them in parallel. A box with no outgoing connection ends the turn. Open an agent (double-click) to tell it what to do.</div>
-        </div>
       </aside>}
 
       <section className="canvas" onDragOver={(e) => { e.preventDefault(); e.dataTransfer.dropEffect = 'move' }} onDrop={onDrop}>
         <div className="crumbs">
           <button className={level ? 'link' : 'here'} onClick={level ? backToFlow : undefined}>🧩 {project.name}</button>
           {level && <><span>›</span><span className="here">🤖 {flowNode(level)?.data.title || 'Agent'}</span>
-            <button className="crumb-btn" onClick={() => setSelected(AGENT_SETTINGS)} title="Agent settings: name, models, description">⚙ Settings</button>
             <button className="crumb-btn" onClick={backToFlow}>← Flow</button></>}
         </div>
         {listMode ? <AgentBuilder agent={flowNode(level)} onAgent={(patch) => updateNode(level, patch)} canvas={canvas} edit={edit} onEdit={setSelected} selected={selected}
-          agentTurn={agentTurn} kbById={kbById} kbs={kbs} catalog={toolCatalog} variables={variables} issuesOf={(id) => issues.filter((i) => i.node === level && i.agent_node === id)} /> : <ReactFlow
+          agentTurn={agentTurn} kbById={kbById} kbs={kbs} catalog={toolCatalog} variables={readable} issuesOf={(id) => issues.filter((i) => i.node === level && i.agent_node === id)} /> : <ReactFlow
           key={level || 'flow'}
           nodes={placedNodes} edges={viewEdges} nodeTypes={nodeTypes} edgeTypes={edgeTypes}
           onNodesChange={onNodesChange} onEdgesChange={onEdgesChange}
@@ -500,12 +518,16 @@ function Studio() {
         </ReactFlow>}
         {turn && <button className="turn-clear" onClick={() => setTurn(null)}>✓ Showing the last test turn · hide</button>}
         {canvas.nodes.length === 0 && !listMode && <div className="canvas-empty">Drag a <b>State</b> box from the left to start.</div>}
-        {editingView && <NodeEditor node={editingView} onChange={updateNode} onClose={() => setSelected(null)} ctx={ctx} />}
       </section>
 
-      <aside className={`right ${chatOpen ? '' : 'closed'}`}>
-        <Chat key={project.id} project={project} variables={variables} setVariables={setVariables} titleOf={titleOf} beforeSend={beforeSend}
-          onTurn={setTurn} onIssues={setIssues} onCollapse={() => setChatOpen(false)} />
+      <aside className={`right ${panelOpen ? '' : 'closed'}`}>
+        {editingView && <div className="panel-tabs">
+          <button className={showEditor ? 'on' : ''} onClick={() => setTab('editor')}>⚙ {titleOf(editingView.id)}</button>
+          <button className={showEditor ? '' : 'on'} onClick={openChat}>💬 Test chat</button>
+        </div>}
+        {showEditor && <NodeEditor node={editingView} onChange={updateNode} onClose={() => setSelected(null)} ctx={ctx} />}
+        <Chat hidden={showEditor} key={project.id} project={project} variables={variables} setVariables={setVariables} titleOf={titleOf} beforeSend={beforeSend}
+          onTurn={setTurn} onIssues={setIssues} onCollapse={closeChat} />
       </aside>
     </main>}
 

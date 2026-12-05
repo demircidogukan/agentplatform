@@ -1,9 +1,9 @@
 import { useState } from 'react'
 import { AGENT_DEFS } from './nodes.jsx'
-import { describeRows, fieldCatalog, uid } from './logic.js'
+import { describeRows, fieldCatalog, nextNodeId, toolView, uid } from './logic.js'
 import { Examples, Threshold, JText, Conditions } from './Editors.jsx'
 
-// The inside of an agent: a circle with arms (Prompt, Tools, Knowledge, Terms, Facts).
+// The inside of an agent: a circle with arms (Prompt, Tools, Terms, Facts).
 // The prompt is a tree of headings. Each heading may have a condition; a sub-heading counts only while its parent does.
 // Stored as the same boxes and edges the engine reads:
 //   heading                 = instruction (title, body = "then", "AI decides" = "when")
@@ -12,8 +12,9 @@ import { Examples, Threshold, JText, Conditions } from './Editors.jsx'
 //   tool kept for a heading = instruction -> uses -> tool
 
 const nameOf = (n) => n?.data?.title || n?.data?.name || ''
+const iconOf = (n) => (n.data.kind === 'knowledge' ? '📚' : AGENT_DEFS[n.type].icon)
 
-const COLUMN = { condition: 0, instruction: 320, tool: 640, knowledge: 640, glossary: 960, context_value: 960 }
+const COLUMN = { condition: 0, instruction: 320, tool: 640, glossary: 960, context_value: 960 }
 function positionFor(type, nodes) {
   const x = COLUMN[type] ?? 0
   const below = nodes.filter((n) => Math.abs((n.position?.x ?? 0) - x) < 160).map((n) => (n.position?.y ?? 0) + 220)
@@ -40,7 +41,7 @@ const Problems = ({ issues }) => issues.map((i, k) => <div key={k} className={i.
 
 // ── the "when" chip of a section and its editor ─────────────────────────────
 function WhenEditor({ n, a }) {
-  const { condsOf, setData, edit, variables, edges, byId } = a
+  const { condsOf, setData, edit, variables, nodes, edges, byId } = a
   const conds = condsOf(n.id)
   const varCond = conds.find((c) => (c.data.mode || 'expression') === 'expression')
   const simCond = conds.find((c) => c.data.mode === 'similarity')
@@ -63,7 +64,7 @@ function WhenEditor({ n, a }) {
     if ((m === 'vars' && !varCond) || (m === 'similarity' && !simCond)) {
       setData(n.id, { when: '' })
       dropConds()
-      const id = uid('condition')
+      const id = nextNodeId(nodes, 'condition')
       edit((c) => ({
         ...c,
         nodes: [...c.nodes, { id, type: 'condition', position: positionFor('condition', c.nodes), data: { ...AGENT_DEFS.condition.data(), title: n.data.title || 'Condition', ...(m === 'similarity' ? { mode: 'similarity', examples: [] } : {}) } }],
@@ -129,9 +130,8 @@ function Section({ n, depth, a }) {
 const ARMS = [
   { k: 'prompt', label: 'Prompt', icon: '📝', unit: 'section', x: 17, y: 24 },
   { k: 'tools', label: 'Tools', icon: '🔧', unit: 'tool', x: 83, y: 24 },
-  { k: 'knowledge', label: 'Knowledge', icon: '📚', unit: 'source', x: 17, y: 76 },
-  { k: 'terms', label: 'Terms', icon: '🔤', unit: 'term', x: 83, y: 76 },
-  { k: 'facts', label: 'Facts', icon: '📌', unit: 'fact', x: 50, y: 88 },
+  { k: 'terms', label: 'Terms', icon: '🔤', unit: 'term', x: 17, y: 76 },
+  { k: 'facts', label: 'Facts', icon: '📌', unit: 'fact', x: 83, y: 76 },
 ]
 
 function Graph({ agent, counts, open, setOpen }) {
@@ -157,7 +157,7 @@ export default function AgentBuilder({ agent, onAgent, canvas, edit, onEdit, sel
   const [folded, setFolded] = useState({})
   const byId = Object.fromEntries(nodes.map((n) => [n.id, n]))
   const of = (type) => nodes.filter((n) => n.type === type)
-  const sections = of('instruction'), tools = of('tool'), knowledge = of('knowledge'), glossaries = of('glossary'), facts = of('context_value')
+  const sections = of('instruction'), tools = of('tool'), glossaries = of('glossary'), facts = of('context_value')
 
   // Each section sits under the section it requires, or at the top (cycles fall back to the top).
   const parent = {}
@@ -186,7 +186,7 @@ export default function AgentBuilder({ agent, onAgent, canvas, edit, onEdit, sel
 
   const setData = (id, patch) => edit((c) => ({ ...c, nodes: c.nodes.map((n) => (n.id === id ? { ...n, data: { ...n.data, ...patch } } : n)) }))
   const add = (type, link, data = {}, openEditor = false) => {
-    const id = uid(type)
+    const id = nextNodeId(nodes, type)
     edit((c) => ({
       ...c,
       nodes: [...c.nodes, { id, type, position: positionFor(type, c.nodes), data: { ...AGENT_DEFS[type].data(), ...(type === 'instruction' ? { title: '' } : {}), ...data } }],
@@ -211,13 +211,13 @@ export default function AgentBuilder({ agent, onAgent, canvas, edit, onEdit, sel
   const turnOf = (n) => {
     if (!agentTurn) return null
     if (agentTurn.selected[n.id] !== undefined) return 'used in the last test'
-    if ((n.type === 'tool' || n.type === 'knowledge') && agentTurn.tools.has(n.data.name)) return 'used in the last test'
+    if (n.type === 'tool' && agentTurn.tools.has(toolView(n.data, kbById).name)) return 'used in the last test'
     return null
   }
 
-  const a = { edges, byId, childrenOf, condsOf, whenOf, parentOf: (id) => parent[id], setData, add, remove, edit, onEdit, turnOf, editing, setEditing, folded, setFolded, variables, issuesOf }
+  const a = { nodes, edges, byId, childrenOf, condsOf, whenOf, parentOf: (id) => parent[id], setData, add, remove, edit, onEdit, turnOf, editing, setEditing, folded, setFolded, variables, issuesOf }
   const terms = glossaries.flatMap((g) => (g.data.terms || []).filter((t) => t.name))
-  const counts = { prompt: sections.length + 1, tools: tools.length, knowledge: knowledge.length, terms: terms.length, facts: facts.length }
+  const counts = { prompt: sections.length + 1, tools: tools.length, terms: terms.length, facts: facts.length }
 
   // Which sections a tool is kept for (none = any section may use it).
   const useIn = (t) => {
@@ -232,8 +232,8 @@ export default function AgentBuilder({ agent, onAgent, canvas, edit, onEdit, sel
       </select>}
     </div>
   }
-  const card = (n, sub, extra) => <div key={n.id} className={`ab-item ${selected === n.id ? 'active' : ''} ${turnOf(n) ? 'lit' : ''}`} onClick={() => onEdit(n.id)}>
-    <div className="ab-item-h"><span>{AGENT_DEFS[n.type].icon}</span><b className="grow">{nameOf(n) || 'Untitled'}</b>
+  const card = (n, sub, extra) => <div key={n.id} className={`ab-item ${n.data.kind === 'knowledge' ? 'kb' : ''} ${selected === n.id ? 'active' : ''} ${turnOf(n) ? 'lit' : ''}`} onClick={() => onEdit(n.id)}>
+    <div className="ab-item-h"><span>{iconOf(n)}</span><b className="grow">{nameOf(n) || 'Untitled'}</b>
       <button className="x" title="Remove" onClick={(e) => { e.stopPropagation(); remove(n.id, false) }}>×</button></div>
     {sub && <div className="small muted">{sub}</div>}
     {extra}
@@ -256,33 +256,24 @@ export default function AgentBuilder({ agent, onAgent, canvas, edit, onEdit, sel
       <button className="ag-add" onClick={() => add('instruction')}>+ Section</button>
     </>
   } else if (open === 'tools') {
-    const have = new Set(tools.map((t) => t.data.name))
+    const views = tools.map((t) => ({ ...t, data: toolView(t.data, kbById) }))
+    const have = new Set(views.map((t) => t.data.name))
     const offer = catalog.filter((t) => !have.has(t.data.name))
+    const added = new Set(tools.filter((t) => t.data.kind === 'knowledge').map((t) => t.data.kb_id))
+    const bases = kbs.filter((kb) => !added.has(kb.id))
     panel = <>
       <div className="ag-p-h"><b>Tools</b><span className="muted small">Actions the agent can run. Click one to set it up.</span></div>
-      {tools.length > 0 && <div className="ab-grid">{tools.map((t) => card(t, t.data.description || 'Describe what it does', useIn(t)))}</div>}
-      {offer.length > 0 && <>
-        <div className="ag-lab">Add one used elsewhere in this project</div>
-        <div className="ag-pick">{offer.map((t) => <button key={t.data.name} onClick={() => add('tool', null, structuredClone(t.data))} title={t.data.description}>
-          <b>+ {t.data.title || t.data.name}</b>{t.data.description && <small>{t.data.description}</small>}</button>)}</div>
-      </>}
-      <button className="ag-add" onClick={() => add('tool', null, {}, true)}>+ New tool</button>
-    </>
-  } else if (open === 'knowledge') {
-    const linked = (kb) => knowledge.find((k) => k.data.kb_id === kb.id)
-    const slug = (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '')
-    panel = <>
-      <div className="ag-p-h"><b>Knowledge</b><span className="muted small">Documents the agent can search. Tick to connect.</span></div>
-      {kbs.length > 0 && <div className="ag-pick">{kbs.map((kb) => {
-        const k = linked(kb)
-        return <label key={kb.id} className={k ? 'on' : ''}>
-          <input type="checkbox" checked={!!k} onChange={() => (k ? remove(k.id, false)
-            : add('knowledge', null, { kb_id: kb.id, title: kb.name, name: `search_${slug(kb.name)}`, description: `Search ${kb.name}` }))} />
-          <b>{kb.name}</b>
-        </label>
-      })}</div>}
-      {!kbs.length && <div className="ab-empty">No knowledge bases yet. Create one with 📚 Knowledge at the top.</div>}
-      {knowledge.length > 0 && <div className="ab-grid">{knowledge.map((k) => card(k, kbById[k.data.kb_id] ? `Searches ${kbById[k.data.kb_id].name}` : 'Pick a knowledge base', useIn(k)))}</div>}
+      <div className="ag-lab">Available</div>
+      <div className="ag-pick">
+        {bases.map((kb) => <button key={kb.id} className="kb" onClick={() => add('tool', null, { kind: 'knowledge', kb_id: kb.id, name: '', description: '', top_k: null, threshold: null })} title={kb.description}>
+          <b>+ 📚 {kb.name}</b><small>{kb.description || kb.tool_name}</small></button>)}
+        {offer.map((t) => <button key={t.data.name} onClick={() => add('tool', null, structuredClone(t.data))} title={t.data.description}>
+          <b>+ 🔧 {t.data.title || t.data.name}</b>{t.data.description && <small>{t.data.description}</small>}</button>)}
+        <button onClick={() => add('tool', null, {}, true)}><b>+ New tool</b><small>API, MCP, Python or mock</small></button>
+      </div>
+      <div className="ag-lab">Selected ({views.length})</div>
+      {views.length > 0 ? <div className="ab-grid">{views.map((t) => card(t, t.data.description || (t.data.kind === 'knowledge' ? 'Say when to search it in 📚 Knowledge' : 'Describe what it does'), useIn(t)))}</div>
+        : <div className="tiny">No tools yet. Add one from the row above.</div>}
     </>
   } else if (open === 'terms') {
     const g = glossaries[0]

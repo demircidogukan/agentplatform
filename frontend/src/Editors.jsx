@@ -1,8 +1,8 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { api } from './api.js'
-import { ALL_DEFS, TOOL_KINDS } from './nodes.jsx'
-import { OPS, compileRows, fieldCatalog, kindsOf, slug, uid } from './logic.js'
+import { ALL_DEFS, FLOW_DEFS, TOOL_KINDS } from './nodes.jsx'
+import { OPS, compileRows, fieldCatalog, kindsOf, outputName, slug, uid } from './logic.js'
 
 const TYPES = ['string', 'number', 'integer', 'boolean', 'json']
 
@@ -48,7 +48,7 @@ export function JText({ value, onChange, rows = 3, variables = [], extra = [], p
   const [hi, setHi] = useState(0)
   const lastQuery = useRef(null)
   const items = [
-    ...variables.map((v) => ({ token: `state.${v.name}`, label: v.name, kind: 'state', hint: v.description || v.type || 'variable' })),
+    ...variables.map((v) => ({ token: `state.${v.name}`, label: v.label || v.name, kind: 'state', hint: v.label ? `state.${v.name}` : v.description || v.type || 'variable' })),
     ...extra.map((x) => ({ token: tokenOf(x.code), label: x.label, kind: x.cls === 'arg' ? 'arg' : 'sys', hint: tokenOf(x.code) })),
   ]
   const q = (menu?.query || '').toLowerCase().replace(/^(state|args)\.?/, '')
@@ -154,8 +154,9 @@ function Updates({ items, onChange, variables, sources = [], formulaHint = 'stat
         {sources.length > 0 && <option value="copy">copy</option>}<option value="formula">formula</option>
       </select>
       {u.action === 'copy'
-        ? <select value={u.input || ''} onChange={(e) => su({ input: e.target.value })}><option value="">from…</option>{sources.map((x) => <option key={x}>{x}</option>)}
-          {u.input && !sources.includes(u.input) && <option>{u.input}</option>}</select>
+        ? <select value={u.input || ''} onChange={(e) => su({ input: e.target.value })}><option value="">from…</option>
+          {sources.map((x) => <option key={x.value || x} value={x.value || x}>{x.label || x}</option>)}
+          {u.input && !sources.some((x) => (x.value || x) === u.input) && <option>{u.input}</option>}</select>
         : <input className={u.action === 'formula' ? 'mono' : ''} value={u.input ?? ''} placeholder={u.action === 'formula' ? formulaHint : 'value'}
           onChange={(e) => su({ input: e.target.value, value: u.action === 'formula' ? e.target.value : '' })} />}
     </div>} />
@@ -246,7 +247,7 @@ export function Conditions({ data, onChange, fields, exprKey = 'expression', emp
 function StateEditor({ d, set }) {
   const vars = d.variables || []
   return <>
-    <div className="hint-box">Variables live for the whole conversation. Tools, LLM calls and routers read and write them; a test chat can override their starting values.</div>
+    <div className="hint-box">Variables live for the whole conversation. Set variables boxes and tools change them; every box can read them. A test chat can override their starting values.</div>
     <div className="section-h">Variables</div>
     <List items={vars} onChange={(variables) => set({ variables })} addLabel="Add variable"
       make={() => ({ name: '', type: 'string', default: '', description: '' })}
@@ -282,6 +283,7 @@ function StreamSwitch({ d, set }) {
   </div>
 }
 
+// The prompt itself (personality, instructions) is written on the agent's canvas; this holds only its settings.
 function AgentEditor({ d, set, ctx, id }) {
   const engine = d.engine_models || {}
   const builtin = ctx.catalog?.builtin || {}
@@ -289,9 +291,6 @@ function AgentEditor({ d, set, ctx, id }) {
   const picked = ENGINE_ROLES.filter(([k]) => engine[k]).length
   return <>
     <Field label="Agent name" hint="How the agent refers to itself."><input value={d.name || ''} onChange={(e) => set({ name: e.target.value })} /></Field>
-    <Field label="Personality & general instructions" hint="Rendered every turn, so variables are live.">
-      <JText rows={6} value={d.description} onChange={(description) => set({ description })} variables={ctx.variables} extra={SYS} />
-    </Field>
     <Field label="Conversation model" hint="Talks with the user: writes the replies and decides tool calls.">
       <ModelSelect value={d.model} onChange={(model) => set({ model })} models={ctx.models} />
     </Field>
@@ -310,9 +309,7 @@ function AgentEditor({ d, set, ctx, id }) {
         </select>
       </Field>
     </div>
-    {ctx.interactive
-      ? <StreamSwitch d={d} set={set} />
-      : <Field label="Save the answer to" hint="Later boxes can read it."><VarSelect value={d.write_to} onChange={(write_to) => set({ write_to })} variables={ctx.variables} /></Field>}
+    {ctx.interactive && <StreamSwitch d={d} set={set} />}
     <div className="row">
       <Field label="Max tool steps per turn"><input type="number" min={1} max={50} value={d.max_steps ?? 10} onChange={(e) => set({ max_steps: Number(e.target.value) || 1 })} /></Field>
       {ctx.interactive && <Field label="Progress messages">
@@ -334,8 +331,8 @@ function AgentEditor({ d, set, ctx, id }) {
 function LLMEditor({ d, set, ctx }) {
   return <>
     <Field label="LLM"><ModelSelect value={d.model} onChange={(model) => set({ model })} models={ctx.models} /></Field>
-    <Field label="System prompt"><JText rows={3} value={d.system} onChange={(system) => set({ system })} variables={ctx.variables} extra={SYS} /></Field>
-    <Field label="Prompt"><JText rows={4} value={d.prompt} onChange={(prompt) => set({ prompt })} variables={ctx.variables} extra={SYS} placeholder="empty = what the user said" /></Field>
+    <Field label="System prompt"><JText rows={3} value={d.system} onChange={(system) => set({ system })} variables={ctx.readable} extra={SYS} /></Field>
+    <Field label="Prompt"><JText rows={4} value={d.prompt} onChange={(prompt) => set({ prompt })} variables={ctx.readable} extra={SYS} placeholder="empty = what the user said" /></Field>
     <Check checked={d.include_history} onChange={(include_history) => set({ include_history })}>Send the conversation before the prompt</Check>
     <div className="section-h" style={{ marginTop: 14 }}>Output</div>
     <div className="seg">
@@ -343,25 +340,21 @@ function LLMEditor({ d, set, ctx }) {
     </div>
     {d.output === 'json'
       ? <>
-        <div className="tiny">Each field is written to the variable with the same name.</div>
+        <div className="tiny">Each field is part of this box’s output.</div>
         <List items={d.fields || []} onChange={(fields) => set({ fields })} addLabel="Add field"
           make={() => ({ name: '', type: 'string', description: '' })}
           render={(f, sf) => <div className="var-edit">
             <div className="row">
-              <input className="mono" placeholder="name" value={f.name} onChange={(e) => sf({ name: slug(e.target.value, '') })} list="var-names" />
+              <input className="mono" placeholder="name" value={f.name} onChange={(e) => sf({ name: slug(e.target.value, '') })} />
               <select value={f.type} onChange={(e) => sf({ type: e.target.value })} style={{ width: 100, flex: 'none' }}>{TYPES.map((t) => <option key={t}>{t}</option>)}</select>
             </div>
             <input placeholder="what to put here" value={f.description || ''} onChange={(e) => sf({ description: e.target.value })} />
             <input placeholder="allowed values (comma separated, optional)" value={(f.enum || []).join(', ')}
               onChange={(e) => sf({ enum: e.target.value ? e.target.value.split(',').map((x) => x.trim()) : null })} />
           </div>} />
-        <datalist id="var-names">{ctx.variables.map((v) => <option key={v.name} value={v.name} />)}</datalist>
       </>
-      : <>
-        <Field label="Save the text to"><VarSelect value={d.write_to} onChange={(write_to) => set({ write_to })} variables={ctx.variables} /></Field>
-        {d.send_to_chat && <div className="error-box">This box used to answer the user. Replace it with an Agent or a fixed reply, or
-          <button className="link" onClick={() => set({ send_to_chat: false })}>keep it for the variable only</button></div>}
-      </>}
+      : d.send_to_chat && <div className="error-box">This box used to answer the user. Replace it with an Agent or a fixed reply, or
+        <button className="link" onClick={() => set({ send_to_chat: false })}>keep it for its output only</button></div>}
   </>
 }
 
@@ -386,7 +379,7 @@ export function Threshold({ value, onChange }) {
 }
 
 function RouterEditor({ d, set, ctx }) {
-  const fields = fieldCatalog(ctx.variables)
+  const fields = fieldCatalog(ctx.readable)
   const routes = d.routes || []
   const setRoute = (i, patch) => set({ routes: routes.map((r, k) => (k === i ? { ...r, ...patch } : r)) })
   return <>
@@ -435,9 +428,10 @@ function RouterEditor({ d, set, ctx }) {
 }
 
 function SetStateEditor({ d, set, ctx }) {
+  const sources = ctx.readable.map((v) => ({ value: `state.${v.name}`, label: v.label || v.name }))
   return <>
-    <div className="hint-box">Runs in order, no AI. A formula is a Jinja expression: <code>state.x</code>, <code>today</code>.</div>
-    <Updates items={d.updates} onChange={(updates) => set({ updates })} variables={ctx.variables} formulaHint="state.visits + 1" />
+    <div className="hint-box">Runs in order, no AI. “copy” takes a box’s output or a variable. A formula is a Jinja expression: <code>state.x</code>, <code>today</code>.</div>
+    <Updates items={d.updates} onChange={(updates) => set({ updates })} variables={ctx.variables} sources={sources} formulaHint="state.visits + 1" />
   </>
 }
 
@@ -453,7 +447,7 @@ function RepliesEditor({ d, set, ctx }) {
         <button className="x" title="Remove reply" onClick={() => set({ replies: rows.filter((_, k) => k !== i) })}>×</button>
       </div>
       <div className="case-b">
-        <JText rows={3} value={r.text} onChange={(text) => setRow(i, { text })} variables={ctx.variables} extra={SYS} />
+        <JText rows={3} value={r.text} onChange={(text) => setRow(i, { text })} variables={ctx.readable} extra={SYS} />
       </div>
     </div>)}
     <button className="link" onClick={() => set({ replies: [...rows, { id: uid('reply'), label: `Reply ${rows.length + 1}`, text: '' }] })}>+ Add reply</button>
@@ -463,10 +457,8 @@ function RepliesEditor({ d, set, ctx }) {
 function HumanInputEditor({ d, set, ctx }) {
   return <>
     <Field label="Question" hint="Sent before waiting. Empty = wait silently.">
-      <JText rows={3} value={d.prompt} onChange={(prompt) => set({ prompt })} variables={ctx.variables} />
+      <JText rows={3} value={d.prompt} onChange={(prompt) => set({ prompt })} variables={ctx.readable} />
     </Field>
-    <Field label="Save the answer to"><VarSelect value={d.write_to} onChange={(write_to) => set({ write_to })} variables={ctx.variables} /></Field>
-    <Check checked={d.skip_if_filled !== false} onChange={(skip_if_filled) => set({ skip_if_filled })}>Don’t ask again once the variable has a value</Check>
     <div className="tiny" style={{ marginTop: 8 }}>The next user message is the answer, and the flow continues from this box instead of from State.</div>
   </>
 }
@@ -479,10 +471,10 @@ const unlines = (s) => s.split('\n')
 function InstructionEditor({ d, set, ctx }) {
   return <>
     <Field label="When" hint="The situation in plain words. Empty = always applies.">
-      <JText rows={2} value={d.when} onChange={(when) => set({ when })} placeholder="the user says a card was lost or stolen" variables={ctx.variables} />
+      <JText rows={2} value={d.when} onChange={(when) => set({ when })} placeholder="the user says a card was lost or stolen" variables={ctx.readable} />
     </Field>
     <Field label="Then" hint="What the agent should do. Step by step is fine.">
-      <JText rows={5} value={d.then} onChange={(then) => set({ then })} variables={ctx.variables} />
+      <JText rows={5} value={d.then} onChange={(then) => set({ then })} variables={ctx.readable} />
     </Field>
     <div className="row">
       <Field label="Importance">
@@ -527,7 +519,7 @@ function ConditionEditor({ d, set, ctx }) {
       </>
       : <>
         <div className="hint-box">Checked in code every turn and again after a tool changes a variable. No AI cost.</div>
-        <Conditions data={d} onChange={set} fields={fieldCatalog(ctx.variables)} />
+        <Conditions data={d} onChange={set} fields={fieldCatalog(ctx.readable)} />
       </>}
     <div className="tiny">Connect it above instructions: they apply only while it holds.</div>
   </>
@@ -537,10 +529,13 @@ function ToolEditor({ d, set, ctx }) {
   const kind = d.kind || 'mock'
   const params = d.parameters || []
   const argChips = params.filter((p) => p.name).map((p) => ({ label: p.name, code: `{{ args.${p.name} }}`, cls: 'arg' }))
+  if (kind === 'knowledge') return <KnowledgeToolEditor d={d} set={set} ctx={ctx} />
   return <>
-    <div className="seg" style={{ marginBottom: 12 }}>
-      {Object.entries(TOOL_KINDS).map(([k, l]) => <button key={k} className={kind === k ? 'on' : ''} onClick={() => set({ kind: k })}>{l}</button>)}
+    <div className="seg" style={{ marginBottom: 12, flexWrap: 'wrap', maxWidth: '100%' }}>
+      {Object.entries(TOOL_KINDS).filter(([k]) => k !== 'knowledge').map(([k, l]) => <button key={k} className={kind === k ? 'on' : ''} onClick={() => set({ kind: k })}>{l}</button>)}
     </div>
+    {kind === 'mcp' && <McpServerSection d={d} set={set} />}
+    {kind === 'mcp' && <div className="step"><span>2</span>How the agent sees it</div>}
     <div className="row">
       <Field label="Tool name" hint="What the model calls."><input className="mono" value={d.name} onChange={(e) => set({ name: slug(e.target.value, '') })} /></Field>
       <Field label="Display title"><input value={d.title || ''} onChange={(e) => set({ title: e.target.value })} /></Field>
@@ -550,9 +545,7 @@ function ToolEditor({ d, set, ctx }) {
     </Field>
     <Check checked={d.consequential} onChange={(consequential) => set({ consequential })}>Has real effects: confirm with the user first</Check>
 
-    {kind === 'mcp' && <McpServerSection d={d} set={set} />}
-
-    <div className="step"><span>{kind === 'mcp' ? 2 : 1}</span>Inputs {kind === 'mcp' && <small className="muted">— from the MCP tool</small>}</div>
+    <div className="step"><span>{kind === 'mcp' ? 3 : 1}</span>Inputs {kind === 'mcp' && <small className="muted">— from the MCP tool</small>}</div>
     <List items={params} onChange={(parameters) => set({ parameters })} addLabel="Add input"
       make={() => ({ name: '', type: 'string', description: '', required: true })}
       render={(p, sp) => <div className="var-edit">
@@ -567,24 +560,28 @@ function ToolEditor({ d, set, ctx }) {
     {kind === 'mock' && <MockCases d={d} set={set} ctx={ctx} params={params} argChips={argChips} />}
     {kind === 'http' && <HttpSection d={d} set={set} ctx={ctx} argChips={argChips} />}
     {kind === 'python' && <PythonSection d={d} set={set} ctx={ctx} params={params} />}
-    {kind !== 'mock' && <>
-      <div className="step"><span>{kind === 'mcp' ? 3 : 3}</span>After the call</div>
-      <Field label="What the model sees" hint="Jinja over {{ result }} (the response). Empty = the whole result.">
-        <JText rows={2} value={d.output} onChange={(output) => set({ output })} variables={ctx.variables}
-          extra={[{ label: 'result', code: '{{ result | tojson }}', cls: 'arg' }]} placeholder="{{ result.status }}" />
-      </Field>
-      <Field label="Then update variables" hint="“copy” reads result.field; a formula can use result.x, args.x and state.x.">
-        <Updates items={d.set_state} onChange={(set_state) => set({ set_state })} variables={ctx.variables}
-          sources={['result', ...params.filter((p) => p.name).map((p) => p.name)]} formulaHint="result.balance * 1" />
-      </Field>
-    </>}
+    {kind !== 'mock' && <AfterCall d={d} set={set} ctx={ctx} step={kind === 'mcp' ? 4 : 3} inputs={params.filter((p) => p.name).map((p) => p.name)} />}
+  </>
+}
+
+function AfterCall({ d, set, ctx, step, inputs }) {
+  return <>
+    <div className="step"><span>{step}</span>After the call</div>
+    <Field label="What the model sees" hint="Jinja over {{ result }} (the response). Empty = the whole result.">
+      <JText rows={2} value={d.output} onChange={(output) => set({ output })} variables={ctx.readable}
+        extra={[{ label: 'result', code: '{{ result | tojson }}', cls: 'arg' }]} placeholder="{{ result.status }}" />
+    </Field>
+    <Field label="Then update variables" hint="“copy” reads result.field; a formula can use result.x, args.x and state.x.">
+      <Updates items={d.set_state} onChange={(set_state) => set({ set_state })} variables={ctx.variables}
+        sources={['result', ...inputs]} formulaHint="result.balance * 1" />
+    </Field>
   </>
 }
 
 function MockCases({ d, set, ctx, params, argChips }) {
   const [open, setOpen] = useState(0)
   const cases = d.cases || []
-  const fields = fieldCatalog(ctx.variables, params)
+  const fields = fieldCatalog(ctx.readable, params)
   const setCase = (i, patch) => set({ cases: cases.map((c, k) => (k === i ? { ...c, ...patch } : c)) })
   return <>
     <div className="step"><span>2</span>Responses <small className="muted">— first matching one is returned</small></div>
@@ -598,7 +595,7 @@ function MockCases({ d, set, ctx, params, argChips }) {
         <Field label="Name"><input value={c.label || ''} onChange={(e) => setCase(i, { label: e.target.value })} /></Field>
         <Field label="Returned when"><Conditions data={c} exprKey="when" onChange={(patch) => setCase(i, patch)} fields={fields} emptyText="Always (no checks)" /></Field>
         <Field label="Output" hint="Jinja: {{ args.x }} is an input, {{ state.x }} a variable.">
-          <JText rows={4} value={c.output} onChange={(output) => setCase(i, { output })} variables={ctx.variables} extra={argChips} />
+          <JText rows={4} value={c.output} onChange={(output) => setCase(i, { output })} variables={ctx.readable} extra={argChips} />
         </Field>
         <Field label="Then update variables">
           <Updates items={c.set_state} onChange={(set_state) => setCase(i, { set_state })} variables={ctx.variables}
@@ -619,13 +616,13 @@ function HttpSection({ d, set, ctx, argChips }) {
       <select value={h.method || 'POST'} onChange={(e) => setH({ method: e.target.value })} style={{ width: 96, flex: 'none' }}>
         {['GET', 'POST', 'PUT', 'PATCH', 'DELETE'].map((m) => <option key={m}>{m}</option>)}
       </select>
-      <JText single mono value={h.url} placeholder="https://api.example.com/cards/{{ args.card_id }}" onChange={(url) => setH({ url })} variables={ctx.variables}
+      <JText single mono value={h.url} placeholder="https://api.example.com/cards/{{ args.card_id }}" onChange={(url) => setH({ url })} variables={ctx.readable}
         extra={argChips.map((c) => ({ ...c, code: `{{ args.${c.label} }}` }))} />
     </div>
-    <Field label="Headers"><Pairs items={h.headers} onChange={(headers) => setH({ headers })} addLabel="Add header" namePh="Authorization" valuePh="Bearer …" variables={ctx.variables} extra={argChips} /></Field>
-    <Field label="Query parameters"><Pairs items={h.query} onChange={(query) => setH({ query })} addLabel="Add parameter" variables={ctx.variables} extra={argChips} /></Field>
+    <Field label="Headers"><Pairs items={h.headers} onChange={(headers) => setH({ headers })} addLabel="Add header" namePh="Authorization" valuePh="Bearer …" variables={ctx.readable} extra={argChips} /></Field>
+    <Field label="Query parameters"><Pairs items={h.query} onChange={(query) => setH({ query })} addLabel="Add parameter" variables={ctx.readable} extra={argChips} /></Field>
     {h.method !== 'GET' && <Field label="Body" hint="Sent as JSON when it is valid JSON, otherwise as text.">
-      <JText rows={4} value={h.body} onChange={(body) => setH({ body })} variables={ctx.variables}
+      <JText rows={4} value={h.body} onChange={(body) => setH({ body })} variables={ctx.readable}
         extra={[{ label: 'all inputs', code: '{{ args | tojson }}', cls: 'arg' }, ...argChips.map((c) => ({ ...c, code: `{{ args.${c.label} | tojson }}` }))]} />
     </Field>}
     <Field label="Timeout (seconds)"><input type="number" min={1} max={300} value={h.timeout ?? 30} onChange={(e) => setH({ timeout: Number(e.target.value) || 30 })} /></Field>
@@ -662,25 +659,45 @@ function PythonSection({ d, set, ctx, params }) {
 function McpServerSection({ d, set }) {
   const sv = d.server || {}
   const setS = (patch) => set({ server: { ...sv, ...patch } })
+  const stdio = sv.transport === 'stdio'
   const [tools, setTools] = useState(null)
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState('')
+  const latest = useRef(0) // answers of an earlier server setting are dropped
   async function load() {
+    const call = ++latest.current
     setBusy(true); setErr('')
-    try { setTools((await api.mcpTools(sv)).tools) } catch (e) { setErr(e.message); setTools(null) }
-    setBusy(false)
+    try {
+      const found = (await api.mcpTools(sv)).tools
+      if (call === latest.current) setTools(found)
+    } catch (e) {
+      if (call === latest.current) { setErr(e.message); setTools(null) }
+    }
+    if (call === latest.current) setBusy(false)
   }
-  function pick(name) {
-    const t = tools.find((x) => x.name === name)
-    if (!t) return
-    set({ mcp_tool: t.name, name: d.name === 'new_tool' || !d.name ? slug(t.name, 'tool') : d.name, description: d.description || t.description, parameters: t.parameters })
+  // A URL is listed by itself; a local command only runs when asked to.
+  const address = JSON.stringify(sv)
+  useEffect(() => {
+    latest.current++
+    setTools(null); setErr(''); setBusy(false)
+    if (stdio || !/^https?:\/\/\S+/.test(sv.url || '')) return
+    const timer = setTimeout(load, 500)
+    return () => clearTimeout(timer)
+  }, [address])
+  function pick(t) {
+    // Name and description follow the tool unless they were written by hand.
+    const prev = tools.find((x) => x.name === d.mcp_tool)
+    const ownName = d.name && d.name !== 'new_tool' && d.name !== slug(d.mcp_tool || '', 'tool')
+    const ownText = d.description && d.description !== prev?.description
+    set({ mcp_tool: t.name, name: ownName ? d.name : slug(t.name, 'tool'), description: ownText ? d.description : t.description, parameters: t.parameters })
   }
+  const missing = tools && d.mcp_tool && !tools.some((t) => t.name === d.mcp_tool)
   return <>
     <div className="step"><span>1</span>MCP server</div>
     <div className="seg" style={{ marginBottom: 8 }}>
       {[['http', 'Streamable HTTP'], ['sse', 'SSE'], ['stdio', 'Local command']].map(([k, l]) => <button key={k} className={(sv.transport || 'http') === k ? 'on' : ''} onClick={() => setS({ transport: k })}>{l}</button>)}
     </div>
-    {sv.transport === 'stdio' ? <>
+    {stdio ? <>
       <Field label="Command" hint="Started by the backend, e.g. npx or uvx."><input className="mono" value={sv.command || ''} placeholder="npx" onChange={(e) => setS({ command: e.target.value })} /></Field>
       <Field label="Arguments" hint="One per line."><textarea className="mono" rows={2} value={(sv.args || []).join('\n')} placeholder="-y&#10;@modelcontextprotocol/server-everything" onChange={(e) => setS({ args: e.target.value.split('\n').filter((x) => x !== '') })} /></Field>
       <Field label="Environment"><Pairs items={sv.env} onChange={(env) => setS({ env })} addLabel="Add variable" namePh="API_KEY" /></Field>
@@ -688,45 +705,50 @@ function McpServerSection({ d, set }) {
       <Field label="URL"><input className={`mono ${sv.url ? '' : 'missing'}`} value={sv.url || ''} placeholder="http://localhost:3001/mcp" onChange={(e) => setS({ url: e.target.value })} /></Field>
       <Field label="Headers"><Pairs items={sv.headers} onChange={(headers) => setS({ headers })} addLabel="Add header" namePh="Authorization" /></Field>
     </>}
-    <div className="row">
-      <button disabled={busy} onClick={load}>{busy ? 'Connecting…' : '⟳ Load tools'}</button>
-      {tools && <select value={d.mcp_tool || ''} onChange={(e) => pick(e.target.value)}>
-        <option value="">pick a tool ({tools.length})…</option>
-        {tools.map((t) => <option key={t.name} value={t.name}>{t.name}</option>)}
-      </select>}
+
+    <div className="mcp-h">
+      <b>Tool to call</b>
+      <span className="muted">{busy ? 'Connecting…' : tools ? `${tools.length} on this server` : ''}</span>
+      <button className="link" disabled={busy} onClick={load}>⟳ {tools ? 'Refresh' : 'Load tools'}</button>
     </div>
-    {!tools && d.mcp_tool && <div className="tiny">Calls <code>{d.mcp_tool}</code>.</div>}
     {err && <div className="error-box">{err}</div>}
+    {missing && <div className="error-box">The server has no tool called <code>{d.mcp_tool}</code>. Pick another one.</div>}
+    <div className="mcp-tools" role="radiogroup" aria-label="Tool to call">
+      {tools ? tools.map((t) => {
+        const on = t.name === d.mcp_tool
+        return <button key={t.name} type="button" role="radio" aria-checked={on} className={`mcp-tool ${on ? 'on' : ''}`} onClick={() => { if (!on) pick(t) }}>
+          <span className="dot" />
+          <span className="grow">
+            <code>{t.name}</code>
+            {t.description && <small>{t.description}</small>}
+            <small>{t.parameters.length ? `Inputs: ${t.parameters.map((p) => p.name).join(', ')}` : 'No inputs'}</small>
+          </span>
+          {on && <em>Selected</em>}
+        </button>
+      }) : d.mcp_tool ? <div className="mcp-tool on">
+        <span className="dot" />
+        <span className="grow"><code>{d.mcp_tool}</code><small>Load the tools to see the others.</small></span>
+        <em>Selected</em>
+      </div> : <div className="tiny">No tool picked yet.</div>}
+    </div>
   </>
 }
 
 const KB_OPS = { eq: 'is', neq: 'is not', in: 'is one of', not_in: 'is not one of', gt: '>', gte: '≥', lt: '<', lte: '≤' }
 
-function KnowledgeEditor({ d, set, ctx }) {
+// A tool that searches a knowledge base: what the base says, plus this agent's own settings.
+function KnowledgeToolEditor({ d, set, ctx }) {
   const kb = ctx.kbs.find((k) => k.id === d.kb_id)
   const fields = Object.keys(kb?.fields || {})
   return <>
-    <Field label="Knowledge base">
-      <div className="row">
-        <select className={d.kb_id ? '' : 'missing'} value={d.kb_id || ''} onChange={(e) => set({ kb_id: e.target.value })}>
-          <option value="">— pick one —</option>
-          {ctx.kbs.map((k) => <option key={k.id} value={k.id}>{k.name} · {k.count} records</option>)}
-        </select>
-        <button onClick={ctx.openKbs} title="Create, import and try knowledge bases">📚 Manage</button>
-      </div>
-    </Field>
-    <div className="seg" style={{ marginBottom: 12 }}>
-      {[['tool', 'Agent searches (tool)'], ['auto', 'Every turn']].map(([k, l]) => <button key={k} className={(d.mode || 'tool') === k ? 'on' : ''} onClick={() => set({ mode: k })}>{l}</button>)}
+    <div className="hint-box">
+      {kb ? <><b>📚 {kb.name}</b> · {kb.count} records<br /><code>{kb.tool_name}</code>: {kb.description || <span className="warn">no “when to search” text yet</span>}</>
+        : <span className="warn">This knowledge base no longer exists.</span>}
     </div>
-    {(d.mode || 'tool') === 'tool' ? <>
-      <Field label="Tool name"><input className="mono" value={d.name || ''} onChange={(e) => set({ name: slug(e.target.value, '') })} /></Field>
-      <Field label="When to search" hint="Tells the model what is in it."><textarea rows={2} value={d.description || ''} placeholder="Bank product FAQ: cards, fees, limits" onChange={(e) => set({ description: e.target.value })} /></Field>
-    </> : <Field label="Search for" hint="Rendered every turn; the answers found are added to the agent’s context.">
-      <JText single value={d.query} onChange={(query) => set({ query })} variables={ctx.variables} placeholder="empty = what the user said" />
-    </Field>}
+    <button className="link" onClick={ctx.openKbs}>Edit the knowledge base</button>
     <div className="row">
-      <Field label="Results"><input type="number" min={1} max={20} value={d.top_k ?? 3} onChange={(e) => set({ top_k: Number(e.target.value) || 3 })} /></Field>
-      <Field label="Min. similarity" hint="0–1"><input type="number" min={0} max={1} step={0.05} value={d.threshold ?? 0.3} onChange={(e) => set({ threshold: Number(e.target.value) })} /></Field>
+      <Field label="Results" hint="Empty = the base’s value"><input type="number" min={1} max={20} value={d.top_k ?? ''} placeholder={kb?.top_k} onChange={(e) => set({ top_k: e.target.value === '' ? null : Number(e.target.value) })} /></Field>
+      <Field label="Min. similarity" hint="0–1"><input type="number" min={0} max={1} step={0.05} value={d.threshold ?? ''} placeholder={kb?.threshold} onChange={(e) => set({ threshold: e.target.value === '' ? null : Number(e.target.value) })} /></Field>
     </div>
     <Field label="Filters" hint="Only records whose field matches. A value that renders empty skips the filter.">
       <List items={d.filters || []} onChange={(filters) => set({ filters })} addLabel="Add filter"
@@ -743,6 +765,7 @@ function KnowledgeEditor({ d, set, ctx }) {
           <datalist id={`kbv-${f.field}`}>{(kb?.fields?.[f.field]?.values || []).map((v) => <option key={v} value={v} />)}</datalist>
         </div>} />
     </Field>
+    <AfterCall d={d} set={set} ctx={ctx} step={1} inputs={['query']} />
   </>
 }
 
@@ -759,7 +782,7 @@ function GlossaryEditor({ d, set }) {
 function ContextValueEditor({ d, set, ctx }) {
   return <>
     <Field label="Name"><input value={d.name || ''} placeholder="customer_tier" onChange={(e) => set({ name: e.target.value })} /></Field>
-    <Field label="Value" hint="Rendered each turn."><JText rows={2} value={d.value} onChange={(value) => set({ value })} variables={ctx.variables} extra={SYS} /></Field>
+    <Field label="Value" hint="Rendered each turn."><JText rows={2} value={d.value} onChange={(value) => set({ value })} variables={ctx.readable} extra={SYS} /></Field>
     <Field label="Description"><input value={d.description || ''} onChange={(e) => set({ description: e.target.value })} /></Field>
   </>
 }
@@ -767,7 +790,7 @@ function ContextValueEditor({ d, set, ctx }) {
 const EDITORS = {
   state: StateEditor, agent: AgentEditor, llm: LLMEditor, router: RouterEditor, response: () => <div className="muted">Nothing to set: the turn ends here.</div>, replies: RepliesEditor,
   set_state: SetStateEditor, human_input: HumanInputEditor,
-  instruction: InstructionEditor, condition: ConditionEditor, tool: ToolEditor, knowledge: KnowledgeEditor,
+  instruction: InstructionEditor, condition: ConditionEditor, tool: ToolEditor,
   glossary: GlossaryEditor, context_value: ContextValueEditor,
 }
 
@@ -784,8 +807,9 @@ export default function NodeEditor({ node, onChange, onClose, ctx }) {
     <div className="editor-b">
       {issues.map((i, k) => <div key={k} className={i.level === 'error' ? 'error-box' : 'warn-box'}>⚠ {i.message}</div>)}
       {!['tool'].includes(node.type) && <Field label="Title"><input value={node.data.title || ''} onChange={(e) => set({ title: e.target.value })} /></Field>}
-      <div className="tiny help">{def.help}</div>
+      <div className="tiny help">{node.data.kind === 'knowledge' ? 'The agent searches this base when it needs to. Not connected → always available.' : def.help}</div>
       <Editor d={node.data} set={set} ctx={ctx} id={node.id} />
+      {FLOW_DEFS[node.type] && node.type !== 'response' && <div className="tiny" style={{ marginTop: 14 }}>Output: <code>state.{outputName(node.id)}</code></div>}
     </div>
   </div>
 }

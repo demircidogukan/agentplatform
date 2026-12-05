@@ -15,6 +15,13 @@ uv pip install --python .venv -r requirements.txt
 `OPENROUTER_API_KEY` is read from the environment, `backend/.env` or the repo-level `env` file.
 Example run without the server: `.venv\Scripts\python examples\run_example.py`.
 
+The bank example's `get_card_limits` / `get_recent_transactions` tools call the MCP server in
+`mcp_servers/bank.py` (demo data). Start it in a second terminal, or those two tools answer with an error:
+
+```powershell
+.venv\Scripts\python -m mcp_servers.bank   # http://127.0.0.1:8100/mcp
+```
+
 ## Layout
 
 ```
@@ -39,7 +46,7 @@ app/
 |---|---|---|
 | `state` | entry box: declares variables + defaults | its connections |
 | `agent` | tool-using agent with its own canvas of instructions | its connections |
-| `llm` | one prompt → text or JSON fields → variables (never answers the user) | its connections |
+| `llm` | one prompt → text or JSON fields, kept as the box's output (never answers the user) | its connections |
 | `router` | rules (Jinja per route, first true wins) a decision model (Jev, or an LLM added as a decision model), or embedding similarity to example messages | the connection leaving the chosen route handle (`else` if none) |
 | `replies` | several fixed replies, one incoming dot each | the Response block only |
 | `response` | the single block where turns end (old `end` boxes are upgraded) | — |
@@ -53,10 +60,28 @@ A project is **interactive** or not (chosen when it is created).
   parallel branch may run alongside the way to an agent. Each agent has a `stream` switch; a reply
   that is checked is never streamed.
 - Not interactive: one input, one run (no `conversation_id`). No fixed replies or questions, nothing
-  streams, and boxes may follow an agent (`write_to` saves its answer). Still one agent per path.
+  streams, and boxes may follow an agent (they read its answer from its output). Still one agent per path.
 
 Several connections out of one box run in parallel. Every user message runs the flow from State, and so does opening a conversation without a message.
 For a greeting on the first turn, count turns in a variable (set_state box: add 1) and route `state.turn == 1` to a fixed reply (`replies` box).
+
+### Box outputs
+
+Every box that runs saves what it produced in `state.nodes.<box id>` (the last run wins; it stays
+for the rest of the conversation). No box has a "save to" setting: copy a value into a variable with
+a Set variables box (`copy`, or a formula). Tools still update variables themselves.
+
+| box | `state.nodes.<id>` |
+|---|---|
+| `state` | the user message of the run (empty when there is none) |
+| `agent` | its answer |
+| `llm` | the text, or `{field: value}` for JSON |
+| `router` | `{route, label}` |
+| `set_state` | `{variable: new value}` |
+| `replies` | the text sent |
+| `human_input` | the user's answer |
+
+`nodes` is therefore not allowed as a variable name, and `var_changes` leaves it out.
 
 ## Agent canvas boxes
 

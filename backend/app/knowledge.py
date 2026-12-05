@@ -1,4 +1,5 @@
-"""Knowledge bases: Q&A records in Qdrant, searched by Knowledge boxes on an agent canvas.
+"""Knowledge bases: Q&A records in Qdrant. Each base is also a search tool that agents can add
+(a tool box of kind "knowledge"): its tool name, description and search defaults live here.
 
 File format (fixed):
   * `question` (required, text)   what a customer might ask
@@ -22,6 +23,7 @@ import json
 import os
 import re
 import secrets as _secrets
+import unicodedata
 import uuid
 from datetime import datetime
 from typing import Any
@@ -110,9 +112,28 @@ def _meta_path(project_id: str):
     return KB_DIR / f"{project_id}.json"
 
 
+def _tool_name(name: str, taken: set[str]) -> str:
+    """'Ürün SSS' -> 'search_urun_sss', numbered if another base has it."""
+    plain = unicodedata.normalize("NFKD", name.replace("ı", "i")).encode("ascii", "ignore").decode()
+    base = "search_" + (re.sub(r"[^a-z0-9]+", "_", plain.lower()).strip("_")[:50] or "knowledge")
+    out, i = base, 2
+    while out in taken:
+        out, i = f"{base}_{i}", i + 1
+    return out
+
+
 def list_kbs(project_id: str) -> list[dict]:
     path = _meta_path(project_id)
-    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else []
+    kbs = json.loads(path.read_text(encoding="utf-8")) if path.exists() else []
+    taken = {k["tool_name"] for k in kbs if k.get("tool_name")}
+    for kb in kbs:  # bases made before they were tools lack these
+        if not kb.get("tool_name"):
+            kb["tool_name"] = _tool_name(kb["name"], taken)
+            taken.add(kb["tool_name"])
+        kb.setdefault("description", "")
+        kb.setdefault("top_k", 3)
+        kb.setdefault("threshold", 0.3)
+    return kbs
 
 
 def _save_kbs(project_id: str, kbs: list[dict]) -> None:
@@ -128,19 +149,35 @@ def get_kb(project_id: str, kb_id: str) -> dict:
 
 def create_kb(project_id: str, name: str, embedding_model: str | None = None, description: str = "") -> dict:
     kb_id = f"kb-{_secrets.token_hex(3)}"
-    kb = {"id": kb_id, "name": name or "Knowledge base", "description": description,
+    name = name or "Knowledge base"
+    kbs = list_kbs(project_id)
+    kb = {"id": kb_id, "name": name, "description": description,
+          "tool_name": _tool_name(name, {k["tool_name"] for k in kbs}), "top_k": 3, "threshold": 0.3,
           "collection": f"{project_id}--{kb_id}", "count": 0, "fields": {},
           "embedding_model": embedding_model or "", "updated_at": datetime.now().isoformat(timespec="seconds")}
-    _save_kbs(project_id, list_kbs(project_id) + [kb])
+    _save_kbs(project_id, kbs + [kb])
     return kb
 
 
 def update_kb(project_id: str, kb_id: str, patch: dict) -> dict:
     kbs = list_kbs(project_id)
     kb = next(k for k in kbs if k["id"] == kb_id)
-    for key in ("name", "description", "embedding_model"):
+    tool_name = patch.get("tool_name")
+    if tool_name is not None:
+        if not FIELD_NAME.match(str(tool_name)):
+            raise KnowledgeError("Tool name must be letters, digits and _, not starting with a digit.")
+        if any(k["tool_name"] == tool_name and k["id"] != kb_id for k in kbs):
+            raise KnowledgeError(f"Another knowledge base already uses the tool name '{tool_name}'.")
+    for key in ("name", "description", "embedding_model", "tool_name"):
         if key in patch and patch[key] is not None:
             kb[key] = patch[key]
+    try:
+        if patch.get("top_k") is not None:
+            kb["top_k"] = min(20, max(1, int(patch["top_k"])))
+        if patch.get("threshold") is not None:
+            kb["threshold"] = min(1.0, max(0.0, float(patch["threshold"])))
+    except (TypeError, ValueError):
+        raise KnowledgeError("Results and minimum similarity must be numbers.")
     _save_kbs(project_id, kbs)
     return kb
 

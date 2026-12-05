@@ -188,6 +188,8 @@ def update_kb(project_id: str, kb_id: str, body: dict[str, Any]) -> dict:
     _project(project_id)
     try:
         return knowledge.update_kb(project_id, kb_id, body)
+    except knowledge.KnowledgeError as exc:
+        raise HTTPException(400, str(exc))
     except StopIteration:
         raise HTTPException(404, "Knowledge base not found")
 

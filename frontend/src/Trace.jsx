@@ -64,7 +64,6 @@ export function describe(t, titleOf) {
       const terms = (t.terms || []).map((x) => (typeof x === 'string' ? x : x.name || x.term)).filter(Boolean)
       return terms.length ? { name: `Added ${terms.length} glossary term${terms.length === 1 ? '' : 's'}`, rows: [['Terms', terms.join(', ')]] } : null
     }
-    case 'skipped': return { name: `Skipped: ${t.reason}`, rows: [] }
     case 'check': return { name: t.passed ? `${t.kind || 'Reply'} check passed` : `${t.kind || 'Reply'} check asked for a retry`, rows: t.notes ? [['Notes', t.notes]] : [] }
     case 'warning': return { name: `Problem in ${t.where || 'a step'} (continued anyway)`, rows: [['Error', t.error || '']] }
     case 'selection.recheck': return { name: 'Re-checked instructions after the tool call', rows: [['After', (t.after_tools || []).join(', ')], ['Checked', names(t.instructions).join(', ')]] }

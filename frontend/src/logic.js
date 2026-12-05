@@ -22,7 +22,7 @@ const NUMERIC = new Set(['number', 'integer'])
 function literal(raw, kind) {
   const s = String(raw ?? '').trim()
   if (s.startsWith('{{') && s.endsWith('}}')) return s.slice(2, -2).trim()   // an expression typed by hand
-  if (/^(state|args)\.\w+$/.test(s)) return s                               // another field
+  if (/^(state|args)(\.\w+)+$/.test(s)) return s                               // another field
   if (NUMERIC.has(kind) && s !== '' && !Number.isNaN(Number(s))) return String(Number(s))
   if (kind === 'boolean') return ['true', '1', 'yes', 'evet'].includes(s.toLowerCase()) ? 'true' : 'false'
   return JSON.stringify(s)
@@ -67,10 +67,29 @@ export function describeRows(rows, match) {
   return (rows || []).filter((r) => r.left).map(describeRow).join(match === 'any' ? ' or ' : ' and ')
 }
 
+// What each flow box saves when it runs, readable as state.<name>
+// (mirrors the box outputs of backend/app/compiler/build.py).
+export const outputName = (id) => (/^[A-Za-z_]\w*$/.test(id) ? `nodes.${id}` : `nodes['${id}']`)
+
+export function outputsOf(project) {
+  return (project?.flow?.nodes || []).filter((n) => n.type !== 'response').flatMap((n) => {
+    const d = n.data || {}
+    const title = d.title || n.id
+    const base = outputName(n.id)
+    const part = (key, type) => ({ name: `${base}.${key}`, label: `${title} › ${key}`, type, description: 'box output' })
+    const parts = n.type === 'llm' && d.output === 'json' ? (d.fields || []).filter((f) => f.name).map((f) => part(f.name, f.type))
+      : n.type === 'router' ? [part('route', 'string'), part('label', 'string')]
+        : n.type === 'set_state' ? [...new Set((d.updates || []).map((u) => u.variable).filter(Boolean))].map((v) => part(v, 'string'))
+          : []
+    const whole = { name: base, label: title, type: parts.length ? 'json' : 'string', description: 'box output' }
+    return [whole, ...parts]
+  })
+}
+
 // Fields a condition row may read: state variables, tool inputs.
 export function fieldCatalog(variables, params = []) {
   return [
-    ...variables.filter((v) => v.name).map((v) => ({ key: `state.${v.name}`, label: v.name, kind: v.type, group: 'Variables' })),
+    ...variables.filter((v) => v.name).map((v) => ({ key: `state.${v.name}`, label: v.label || v.name, kind: v.type, group: v.label ? 'Box outputs' : 'Variables' })),
     ...params.filter((p) => p.name).map((p) => ({ key: `args.${p.name}`, label: p.name, kind: p.type, group: 'Tool inputs' })),
   ]
 }
@@ -82,6 +101,13 @@ export const slug = (s, fallback = 'x') =>
     .replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 40) || fallback
 
 export const uid = (prefix) => `${prefix}_${Math.random().toString(36).slice(2, 8)}`
+
+// Box ids count up per type inside one canvas: llm_1, llm_2, … (one more than the highest already there).
+export const nextNodeId = (nodes, type) => {
+  const re = new RegExp(`^${type}_(\\d+)$`)
+  const max = nodes.reduce((m, n) => { const r = re.exec(n.id); return r ? Math.max(m, Number(r[1])) : m }, 0)
+  return `${type}_${max + 1}`
+}
 
 // Variables declared on the State box.
 export function variablesOf(project) {
@@ -100,4 +126,12 @@ export function parseDefault(v) {
   if (v.type === 'boolean') return ['true', '1', 'yes'].includes(raw.toLowerCase())
   if (v.type === 'json') { try { return JSON.parse(raw) } catch { return raw } }
   return raw
+}
+
+// A knowledge tool stores only its base's id: its name and description are the base's
+// (mirrors resolve_tool in backend/app/compiler/tools.py). Other tools are as stored.
+export function toolView(data, kbById) {
+  if (data.kind !== 'knowledge') return data
+  const kb = kbById[data.kb_id]
+  return { ...data, name: kb?.tool_name || '', title: kb?.name || 'Missing knowledge base', description: kb?.description || '' }
 }

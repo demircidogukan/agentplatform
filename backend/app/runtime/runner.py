@@ -30,7 +30,7 @@ from instruction_engine.prompts import text_of
 
 from .. import storage
 from ..compiler.build import ROW, WAIT, CompileError, compile_project
-from ..schema import Project, StateData
+from ..schema import OUTPUTS, Project, StateData
 from ..templating import coerce
 from .models import ModelError, Models
 
@@ -192,7 +192,8 @@ class Runtime:
                 "tool_calls": list(tool_calls.values()),
                 "vars": after_vars,
                 "var_changes": {k: {"from": before_vars.get(k), "to": v}
-                                for k, v in after_vars.items() if before_vars.get(k, object()) != v},
+                                for k, v in after_vars.items()
+                                if k != OUTPUTS and before_vars.get(k, object()) != v},
                 "ms": round((time.perf_counter() - started) * 1000),
                 "waiting": _waiting(snap),
             }

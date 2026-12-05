@@ -21,24 +21,31 @@ function agentOf(turn, node) {
   return turn.agents[node]
 }
 
-export default function Chat({ project, variables, setVariables, titleOf, beforeSend, onTurn, onIssues, onCollapse }) {
+export default function Chat({ project, variables, setVariables, titleOf, beforeSend, onTurn, onIssues, onCollapse, hidden }) {
   const storeKey = `chat:${project.id}`
   const interactive = project.interactive !== false  // otherwise every send is a new run
   const [cid, setCid] = useState(null)
   const [items, setItems] = useState([])
   const [vars, setVars] = useState(null)        // values in the open conversation
-  const [recent, setRecent] = useState({})      // variable → when it last changed (glow)
+  const [changes, setChanges] = useState({})    // variable → {from, to}, for the last turn
   const [waiting, setWaiting] = useState(null)  // "Ask the user" box waiting for the next message
   const [busy, setBusy] = useState(false)
   const [text, setText] = useState('')
-  const [stateOpen, setStateOpen] = useState(() => localStorage.getItem('stateOpen') !== '0')
+  const [stateOpen, setStateOpen] = useState(() => localStorage.getItem('stateShown') === '1')  // closed until asked for
+  const pinKey = `pins:${project.id}`
+  const [pins, setPins] = useState(() => JSON.parse(localStorage.getItem(pinKey) || '[]'))
+  const togglePin = (name) => setPins((p) => {
+    const next = p.includes(name) ? p.filter((x) => x !== name) : [...p, name]
+    localStorage.setItem(pinKey, JSON.stringify(next))
+    return next
+  })
   const abort = useRef(null)
   const scroller = useRef(null)
 
   // Reopen the last conversation of this project.
   useEffect(() => {
     let gone = false
-    setItems([]); setVars(null); setCid(null); setRecent({}); setWaiting(null); onTurn(null)
+    setItems([]); setVars(null); setCid(null); setChanges({}); setWaiting(null); onTurn(null)
     const saved = interactive && localStorage.getItem(storeKey)
     if (saved) {
       api.conversation(project.id, saved).then((c) => {
@@ -55,7 +62,7 @@ export default function Chat({ project, variables, setVariables, titleOf, before
   function reset() {
     abort.current?.abort()
     localStorage.removeItem(storeKey)
-    setCid(null); setItems([]); setVars(null); setRecent({}); setWaiting(null); onTurn(null)
+    setCid(null); setItems([]); setVars(null); setChanges({}); setWaiting(null); onTurn(null)
   }
 
   async function send(message) {
@@ -64,7 +71,7 @@ export default function Chat({ project, variables, setVariables, titleOf, before
     if (!interactive) { setItems([]); setVars(null) }
     const turn = newTurn()
     const started = performance.now()
-    setBusy(true); setText(''); setWaiting(null)
+    setBusy(true); setText(''); setWaiting(null); setChanges({})
     if (message) setItems((xs) => [...xs, { kind: 'user', text: message }])
     const ctl = new AbortController()
     abort.current = ctl
@@ -149,7 +156,7 @@ export default function Chat({ project, variables, setVariables, titleOf, before
           turn.ms = ev.ms
           setVars(ev.vars)
           setWaiting(ev.waiting || null)
-          { const now = Date.now(); setRecent((r) => ({ ...r, ...Object.fromEntries(Object.keys(ev.var_changes || {}).map((k) => [k, now])) })) }
+          setChanges(ev.var_changes || {})
           patch((xs) => {
             // Drafts a later step replaced (e.g. a reply the checker sent back) disappear.
             const final = new Set(ev.messages.filter((m) => m.role === 'assistant').map((m) => m.text))
@@ -158,8 +165,6 @@ export default function Chat({ project, variables, setVariables, titleOf, before
             for (const m of ev.messages) {
               if (m.role === 'assistant' && !shown.has(m.text)) xs.push({ kind: m.kind === 'progress' ? 'progress' : 'assistant', node: m.node, text: m.text })
             }
-            const changes = Object.entries(ev.var_changes || {})
-            if (changes.length) xs.push({ kind: 'vars', changes })
             if (ev.waiting) xs.push({ kind: 'waiting', node: ev.waiting })
             xs.push({ kind: 'turn', turn, ms: ev.ms })
             return xs
@@ -188,23 +193,20 @@ export default function Chat({ project, variables, setVariables, titleOf, before
 
   const defaults = Object.fromEntries(variables.map((v) => [v.name, parseDefault(v)]))
   const current = vars || defaults
+  const changed = Object.keys(changes).length
 
-  const toggleState = (open) => { setStateOpen(open); localStorage.setItem('stateOpen', open ? '1' : '0') }
-  // Glow fades by itself: re-render once the newest change is old.
-  const [, tick] = useState(0)
-  useEffect(() => { const t = setTimeout(() => tick((n) => n + 1), 6100); return () => clearTimeout(t) }, [recent])
-
-  return <div className="chat-wrap">
-    {stateOpen ? <StatePanel values={current} recent={recent} live={!!vars} variables={variables} setVariables={setVariables} onCollapse={() => toggleState(false)} />
-      : <button className="state-strip" title="Show state" onClick={() => toggleState(true)}>State ›</button>}
-  <div className="chat">
+  const toggleState = (open) => { setStateOpen(open); localStorage.setItem('stateShown', open ? '1' : '0') }
+  return <div className="chat" hidden={hidden}>
     <div className="chat-h">
       <div className="chat-title"><b>{interactive ? 'Test chat' : 'Test run'}</b><small>{cid ? `conversation ${cid.slice(0, 8)}` : 'Runs the saved flow'}</small></div>
       <div className="row">
+        <button className={`state-btn ${stateOpen ? 'on' : ''}`} onClick={() => toggleState(!stateOpen)} title={stateOpen ? 'Hide state' : 'Show state'}>State{changed > 0 && <span className="state-count" title={`${changed} changed in the last turn`}>{changed}</span>}</button>
         <button onClick={reset} disabled={!cid && !items.length} title="Start over">↺ New</button>
         <button className="x big" onClick={onCollapse} title="Hide chat">›</button>
       </div>
     </div>
+
+    {stateOpen && <StatePanel values={current} changes={changes} live={!!vars} variables={variables} setVariables={setVariables} pins={pins} togglePin={togglePin} onCollapse={() => toggleState(false)} titleOf={titleOf} />}
 
     <div className="msgs" ref={scroller}>
       {items.length === 0 && !busy && <div className="chat-empty">
@@ -221,7 +223,6 @@ export default function Chat({ project, variables, setVariables, titleOf, before
       <input value={text} onChange={(e) => setText(e.target.value)} placeholder={busy ? 'Answering…' : waiting ? `✋ Answer for ${titleOf(waiting)}` : 'Write a message'} disabled={busy} />
       <button className="primary" disabled={busy || !text.trim()}>Send</button>
     </form>
-  </div>
   </div>
 }
 
@@ -240,8 +241,6 @@ function ChatItem({ x, titleOf }) {
       {x.vars && Object.keys(x.vars).length > 0 && <div className="tiny">sets {Object.entries(x.vars).map(([k, v]) => `${k} = ${show(v)}`).join(', ')}</div>}
     </details>
     case 'waiting': return <div className="routechip">✋ {titleOf(x.node)} waits for your answer</div>
-    case 'vars': return <div className="statechange"><span className="sc-l">Variables</span>
-      {x.changes.map(([k, c]) => <span key={k} className="sc">{k}: {show(c.from)} → <b>{show(c.to)}</b></span>)}</div>
     case 'turn': return <TraceView turn={x.turn} ms={x.ms} titleOf={titleOf} />
     case 'error': return <div className="error-box">⚠ {x.text}{x.issues && <ul>{x.issues.filter((i) => i.level === 'error').slice(0, 6).map((i, k) => <li key={k}>{i.node ? `${titleOf(i.node)}: ` : ''}{i.message}</li>)}</ul>}</div>
     default: return null

@@ -23,6 +23,14 @@ export default function KnowledgeModal({ projectId, kbs, reload, onClose, models
     setName(''); await reload(); setSel(k.id)
   }
 
+  // Saved when a field is left. The tool's name and description live on the base, so every
+  // agent that added it sees the change.
+  async function patch(change) {
+    setMsg('')
+    try { await api.updateKb(projectId, sel, change) } catch (err) { setMsg(`⚠ ${err.message}`) }
+    await reload()
+  }
+
   async function upload(e) {
     const file = e.target.files[0]
     e.target.value = ''
@@ -102,6 +110,18 @@ export default function KnowledgeModal({ projectId, kbs, reload, onClose, models
           {!kb && <div className="muted">Pick a knowledge base on the left or create a new one.</div>}
           {kb && <>
             <div className="row between"><h3>{kb.name}</h3><button className="danger" onClick={remove}>Delete</button></div>
+            <div key={kb.id}>
+              <label className="field"><span>When to search <small>(tells the agent what is in it)</small></span>
+                <textarea rows={2} defaultValue={kb.description} placeholder="Bank product FAQ: cards, fees, limits" onBlur={(e) => e.target.value !== kb.description && patch({ description: e.target.value })} /></label>
+              <div className="row">
+                <label className="field grow"><span>Tool name</span>
+                  <input className="mono" defaultValue={kb.tool_name} onBlur={(e) => e.target.value !== kb.tool_name && patch({ tool_name: e.target.value })} /></label>
+                <label className="field"><span>Results</span>
+                  <input type="number" min={1} max={20} defaultValue={kb.top_k} onBlur={(e) => e.target.value && Number(e.target.value) !== kb.top_k && patch({ top_k: Number(e.target.value) })} /></label>
+                <label className="field"><span>Min. similarity</span>
+                  <input type="number" min={0} max={1} step={0.05} defaultValue={kb.threshold} onBlur={(e) => e.target.value && Number(e.target.value) !== kb.threshold && patch({ threshold: Number(e.target.value) })} /></label>
+              </div>
+            </div>
             <label className="field"><span>Embedding model {kb.count > 0 && <small>(changing it needs “Replace all records”)</small>}</span>
               <ModelSelect value={kb.embedding_model} kind="embedding" models={models} empty="— pick an embedding model —"
                 onChange={async (embedding_model) => { await api.updateKb(projectId, kb.id, { embedding_model: embedding_model || '' }); reload() }} /></label>

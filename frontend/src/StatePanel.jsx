@@ -26,28 +26,45 @@ function VariablesEditor({ variables, setVariables }) {
   </div>
 }
 
-// Live view of the conversation's state, beside the chat. Changed values glow for a few seconds.
-export default function StatePanel({ values, recent, live, variables, setVariables, onCollapse }) {
+// Live view of the conversation's state, above the messages. Variables the last turn changed are
+// highlighted (click one to see from → to); pinned variables stay on top while the rest scrolls.
+export default function StatePanel({ values, changes, live, variables, setVariables, pins, togglePin, onCollapse, titleOf }) {
   const [editing, setEditing] = useState(false)
+  const [shown, setShown] = useState(null)  // changed variable whose old value is open
   const descr = Object.fromEntries((variables || []).map((v) => [v.name, v.description]))
-  const now = Date.now()
+  const row = ([k, v]) => {
+    const change = changes[k]
+    const open = !!change && shown === k
+    const flip = () => setShown(open ? null : k)
+    const pinned = pins.includes(k)
+    const box = k.startsWith('nodes.') ? k.slice(6) : null  // a box's output
+    return <div key={k} className={`ss-row ${change ? 'hot' : ''}`} title={box ? `state.${k} · output of ${titleOf(box)}` : descr[k] || (change ? 'Changed in the last turn: click to see how' : '')}
+      {...(change && { role: 'button', tabIndex: 0, 'aria-expanded': open, onClick: flip,
+        onKeyDown: (e) => { if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); flip() } } })}>
+      <button className={`ss-pin ${pinned ? 'on' : ''}`} onClick={(e) => { e.stopPropagation(); togglePin(k) }} title={pinned ? 'Unpin' : 'Keep on top'} aria-label={`${pinned ? 'Unpin' : 'Pin'} ${k}`} aria-pressed={pinned}>📌</button>
+      <span className="ss-k">{k}</span>
+      <span className="ss-v">{show(v)}</span>
+      {open && <div className="ss-diff"><span>{show(change.from)}</span> → <b>{show(change.to)}</b></div>}
+    </div>
+  }
+  const { nodes = {}, ...vars } = values
+  const entries = [...Object.entries(vars), ...Object.entries(nodes).map(([id, v]) => [`nodes.${id}`, v])]
+  const top = entries.filter(([k]) => pins.includes(k))
+  const rest = entries.filter(([k]) => !pins.includes(k))
   return <div className="state-side">
     <div className="ss-h">
       <div><b>State</b><small>{editing ? 'variables & starting values' : live ? 'live · this conversation' : 'starting values'}</small></div>
       <div className="row">
         <button className={`x ${editing ? 'on' : ''}`} title={editing ? 'Back to live values' : 'Add or change variables'} onClick={() => setEditing(!editing)}>{editing ? '✓' : '✎'}</button>
-        <button className="x" title="Hide state" onClick={onCollapse}>⟨</button>
+        <button className="x" title="Hide state" onClick={onCollapse}>×</button>
       </div>
     </div>
-    {editing ? <VariablesEditor variables={variables} setVariables={setVariables} /> : <div className="ss-list">
-      {Object.entries(values).map(([k, v]) => {
-        const hot = recent[k] && now - recent[k] < 6000
-        return <div key={k} className={`ss-row ${hot ? 'hot' : ''}`} title={descr[k] || ''}>
-          <span className="ss-k">{k}</span>
-          <span className="ss-v">{show(v)}</span>
-        </div>
-      })}
-      {!Object.keys(values).length && <div className="muted small">No state variables yet. Press ✎ to add one.</div>}
-    </div>}
+    {!editing && top.length > 0 && <div className="ss-list ss-pinned">{top.map(row)}</div>}
+    <div className="ss-scroll">
+      {editing ? <VariablesEditor variables={variables} setVariables={setVariables} /> : <div className="ss-list">
+        {rest.map(row)}
+        {!entries.length && <div className="muted small">No state variables yet. Press ✎ to add one.</div>}
+      </div>}
+    </div>
   </div>
 }

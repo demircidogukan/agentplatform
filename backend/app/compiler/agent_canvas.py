@@ -1,9 +1,8 @@
 """An Agent box's own canvas → instruction-engine inputs.
 
-Boxes:     instruction, condition, tool, knowledge, glossary, context_value
+Boxes:     instruction, condition, tool, glossary, context_value
 Edges (meaning from the box types, like the old studio):
   instruction — tool          the instruction uses the tool
-  instruction — knowledge     the instruction uses the knowledge search (tool mode)
   condition  → instruction    the instruction applies only while the condition holds
   condition  → condition      the lower condition is checked only while the upper holds
   instruction → instruction   edge.data.kind: triggers | requires | blocks | overrides
@@ -30,15 +29,13 @@ from ..schema import (
     ContextValueData,
     GlossaryData,
     InstructionData,
-    KnowledgeData,
     ToolData,
 )
 from ..templating import base_context, evaluate, render
-from .tools import build_tool, knowledge_tool, search_knowledge
+from .tools import build_tool, resolve_tool
 
 _IMPORTANCE = {"low": Importance.LOW, "normal": Importance.NORMAL, "high": Importance.HIGH}
 RULE_TYPES = {"instruction", "condition"}
-TOOL_TYPES = {"tool", "knowledge"}
 
 
 @dataclass
@@ -56,7 +53,7 @@ class AgentBehavior:
 def edge_meaning(a: str, b: str) -> str | None:
     if a in RULE_TYPES and b in RULE_TYPES:
         return "only_when" if "condition" in (a, b) and {a, b} != {"condition"} else "link"
-    if (a in RULE_TYPES and b in TOOL_TYPES) or (b in RULE_TYPES and a in TOOL_TYPES):
+    if (a in RULE_TYPES and b == "tool") or (b in RULE_TYPES and a == "tool"):
         return "uses"
     return None
 
@@ -75,30 +72,11 @@ def _context_value(cv: ContextValueData) -> ContextValue:
     return ContextValue(name=cv.name, value=value, description=cv.description or None)
 
 
-def _knowledge_value(project_id: str, d: KnowledgeData) -> ContextValue:
-    async def value(ctx: Any) -> Any:
-        if d.query.strip():
-            query = render(d.query, base_context(ctx.vars)).strip()
-        else:  # nothing written: search for what the user said
-            said = ctx.user_messages()
-            query = said[-1][0].removeprefix("user: ").strip() if said else ""
-        if not query:
-            return []
-        try:
-            found = await search_knowledge(project_id, d, query, ctx.vars)
-        except Exception as exc:
-            return {"error": f"Knowledge search failed: {exc}"[:300]}
-        return [{"question": r["question"], "answer": r["answer"]} for r in found] or "nothing relevant found"
-
-    return ContextValue(name=d.title or d.name or "knowledge", value=value,
-                        description="answers found in the knowledge base for this message; use them when relevant")
-
-
 def build_behavior(canvas: Canvas, var_types: dict[str, str], project_id: str = "") -> AgentBehavior:
     out = AgentBehavior()
     nodes = {n.id: n for n in canvas.nodes if n.type in AGENT_NODE_TYPES}
     by_id: dict[str, Instruction] = {}
-    tools_by_node: dict[str, Any] = {}  # node id → ToolData / KnowledgeData offered as a tool
+    tools_by_node: dict[str, ToolData] = {}
 
     for n in nodes.values():
         if n.type == "instruction":
@@ -126,22 +104,15 @@ def build_behavior(canvas: Canvas, var_types: dict[str, str], project_id: str = 
             elif d.condition.strip():
                 by_id[n.id] = Instruction(id=n.id, title=d.title or None, when=d.condition.strip())
         elif n.type == "tool":
-            d = ToolData.model_validate(n.data)
+            try:
+                d = resolve_tool(project_id, ToolData.model_validate(n.data))
+            except KeyError:  # its knowledge base is gone: the validator reports it
+                continue
             tools_by_node[n.id] = d
-            out.tools.append(build_tool(d, var_types))
+            out.tools.append(build_tool(d, var_types, project_id))
             out.node_of_tool[d.name] = n.id
             if d.consequential:
                 out.consequential.append(d.name)
-        elif n.type == "knowledge":
-            d = KnowledgeData.model_validate(n.data)
-            if not d.kb_id:
-                continue
-            if d.mode == "auto":
-                out.context_values.append(_knowledge_value(project_id, d))
-            else:
-                tools_by_node[n.id] = d
-                out.tools.append(knowledge_tool(project_id, d))
-                out.node_of_tool[d.name] = n.id
         elif n.type == "glossary":
             d = GlossaryData.model_validate(n.data)
             for i, t in enumerate(d.terms):
@@ -181,8 +152,7 @@ def build_behavior(canvas: Canvas, var_types: dict[str, str], project_id: str = 
                 out.links.append(Link(kind, source=e.source, target=e.target))  # type: ignore[arg-type]
 
     # Expression conditions change when tools write variables: check them again then.
-    writers = [d.name for d in tools_by_node.values() if isinstance(d, ToolData)
-               and (d.set_state or any(c.set_state for c in d.cases))]
+    writers = [d.name for d in tools_by_node.values() if d.set_state or any(c.set_state for c in d.cases)]
     for ins in by_id.values():
         if ins.predicate is not None:
             ins.recheck_after_tools = list(writers)

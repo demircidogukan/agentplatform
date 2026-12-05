@@ -177,8 +177,8 @@ DIAGNOSIS_PROMPT = """A scenario test of an AI agent did not pass. Find out why,
 
 The agent's project JSON. "flow" is a graph of boxes run for every user message (state, agent, llm, router,
 set_state, message, human_input, end). Each agent box has its own "canvas": instruction (when/then), condition
-(checks variables or the AI judges the situation), tool (mock "cases" checked top to bottom, or http / python / mcp),
-knowledge (searches a knowledge base), glossary, context_value. Agent canvas edges: instruction-tool = may call it;
+(checks variables or the AI judges the situation), tool (mock "cases" checked top to bottom, or http / python / mcp,
+or knowledge = searches a knowledge base), glossary, context_value. Agent canvas edges: instruction-tool = may call it;
 condition-instruction = the instruction applies only while the condition holds; instruction->instruction = data.kind
 (requires: the lower applies only after the upper, triggers, blocks, overrides):
 ---
