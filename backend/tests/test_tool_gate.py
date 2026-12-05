@@ -80,7 +80,7 @@ def test_tools_only_in_a_section_follow_the_section():
 
 
 def test_section_mode_uses_connections_and_own_checks_ignore_them():
-    from app.compiler.agent_canvas import build_behavior
+    from app.nodes.flow.agent.canvas import build_behavior
     from app.schema import Canvas
     from tests.conftest import edge
 

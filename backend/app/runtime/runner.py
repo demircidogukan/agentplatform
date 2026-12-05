@@ -30,7 +30,8 @@ from instruction_engine import text_of
 
 from .. import storage
 from ..compiler.build import ROW, WAIT, CompileError, compile_project
-from ..schema import OUTPUTS, Project, StateData
+from ..nodes.flow.state.node import StateData
+from ..schema import OUTPUTS, Project
 from ..templating import coerce
 from .models import ModelError, Models
 

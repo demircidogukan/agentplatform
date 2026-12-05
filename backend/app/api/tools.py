@@ -9,8 +9,8 @@ from typing import Any
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
-from ..compiler.tools import list_mcp_tools, params_from_schema, run_python
-from ..schema import McpServer
+from ..nodes.canvas.tool.data import McpServer
+from ..nodes.canvas.tool.runtime import list_mcp_tools, params_from_schema, run_python
 
 router = APIRouter()
 

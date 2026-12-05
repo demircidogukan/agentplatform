@@ -1,4 +1,4 @@
-"""Tool and Knowledge boxes → LangChain tools.
+"""Running a Tool box: its data → a LangChain tool.
 
 Tool kinds:
   mock    responses checked top to bottom; the first whose `when` holds is returned
@@ -30,9 +30,9 @@ from pydantic import Field, create_model
 
 from instruction_engine import events
 
-from ..schema import McpServer, ToolData, ToolParam
-from ..templating import base_context, evaluate, render
-from .state import apply_updates
+from ....compiler.state import apply_updates
+from ....templating import base_context, evaluate, render
+from .data import McpServer, ToolData, ToolParam
 
 RESERVED_PARAMS = {"state", "tool_call_id"}
 
@@ -238,7 +238,7 @@ def resolve_tool(project_id: str, data: ToolData) -> ToolData:
     description are written. Other kinds are returned as they are. KeyError: no such base."""
     if data.kind != "knowledge":
         return data
-    from .. import knowledge
+    from .... import knowledge
 
     kb = knowledge.get_kb(project_id, data.kb_id)
     return data.model_copy(update={
@@ -252,7 +252,7 @@ def resolve_tool(project_id: str, data: ToolData) -> ToolData:
 
 
 async def search_knowledge(project_id: str, data: ToolData, query: str, current: dict[str, Any]) -> dict[str, Any]:
-    from .. import knowledge
+    from .... import knowledge
 
     kb = knowledge.get_kb(project_id, data.kb_id)
     ctx = base_context(current, query=query, args={"query": query})

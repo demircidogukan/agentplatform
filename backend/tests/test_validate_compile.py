@@ -1,10 +1,10 @@
-"""compiler/validate.py, compiler/agent_canvas.py and the graph FlowBuilder produces."""
+"""compiler/validate.py, nodes/flow/agent/canvas.py and the graph FlowBuilder produces."""
 
 from __future__ import annotations
 
 import pytest
 
-from app.compiler.agent_canvas import build_behavior, edge_meaning
+from app.nodes.flow.agent.canvas import build_behavior, edge_meaning
 from app.compiler.build import ROW, WAIT, CompileError, compile_project
 from app.compiler.validate import validate
 from app.runtime.models import Models
