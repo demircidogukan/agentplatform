@@ -1,0 +1,15 @@
+# Tooling only: the app is installed from requirements.txt (dev: requirements-dev.txt).
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+
+[tool.ruff]
+line-length = 130
+target-version = "py313"
+extend-exclude = [".venv", "data"]
+
+[tool.ruff.lint]
+# Lint only (no reformatting): real bugs and unused code.
+select = ["F", "E9", "B006", "B008", "B018", "RUF006"]

@@ -33,7 +33,6 @@ import json
 import re
 import secrets
 import time
-from typing import Any
 
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 
@@ -61,8 +60,7 @@ def _runs_path(project_id: str):
 
 
 def load_suite(project_id: str) -> dict:
-    p = _suite_path(project_id)
-    suite = json.loads(p.read_text(encoding="utf-8")) if p.exists() else {}
+    suite = storage.read_json(_suite_path(project_id), {})
     return {"settings": {**DEFAULT_SETTINGS, **(suite.get("settings") or {})}, "scenarios": suite.get("scenarios") or []}
 
 
@@ -87,7 +85,7 @@ def save_suite(project_id: str, suite: dict) -> dict:
     out = {"settings": {k: str((suite.get("settings") or {}).get(k) or DEFAULT_SETTINGS[k]).strip()
                         for k in DEFAULT_SETTINGS},
            "scenarios": [clean_scenario(s) for s in suite.get("scenarios") or []]}
-    _suite_path(project_id).write_text(json.dumps(out, ensure_ascii=False, indent=2), encoding="utf-8")
+    storage.write_json(_suite_path(project_id), out, indent=2)
     return out
 
 
@@ -286,10 +284,10 @@ class TestRunner:
     def __init__(self, convs: ConversationService) -> None:  # noqa: D107
         self.convs = convs
         self.live: dict[str, dict] = {}   # run id -> run (while running)
+        self._tasks: set[asyncio.Task] = set()  # held so running test runs aren't garbage-collected
 
     def runs(self, project_id: str) -> list[dict]:
-        p = _runs_path(project_id)
-        saved = json.loads(p.read_text(encoding="utf-8")) if p.exists() else []
+        saved = storage.read_json(_runs_path(project_id), [])
         live = [r for r in self.live.values() if r["project_id"] == project_id]
         ids = {r["id"] for r in live}
         return sorted(live + [r for r in saved if r["id"] not in ids], key=lambda r: r["started"], reverse=True)
@@ -299,10 +297,11 @@ class TestRunner:
 
     def _persist(self, run: dict) -> None:
         p = _runs_path(run["project_id"])
-        saved = json.loads(p.read_text(encoding="utf-8")) if p.exists() else []
-        saved = [r for r in saved if r["id"] != run["id"]] + [run]
-        saved = sorted(saved, key=lambda r: r["started"])[-MAX_RUNS_KEPT:]
-        p.write_text(json.dumps(saved, ensure_ascii=False, default=str), encoding="utf-8")
+        with storage.path_lock(p):
+            saved = storage.read_json(p, [])
+            saved = [r for r in saved if r["id"] != run["id"]] + [run]
+            saved = sorted(saved, key=lambda r: r["started"])[-MAX_RUNS_KEPT:]
+            storage.write_json(p, saved, indent=None)
 
     def start(self, project_id: str, scenario_ids: list[str] | None, project_updated_at: str = "") -> dict:
         suite = load_suite(project_id)
@@ -315,7 +314,9 @@ class TestRunner:
                "results": [{"scenario_id": s["id"], "name": s["name"], "status": "queued", "scenario": s}
                            for s in scenarios]}
         self.live[run["id"]] = run
-        asyncio.create_task(self._run(run))
+        task = asyncio.create_task(self._run(run))
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
         return run
 
     async def _run(self, run: dict) -> None:

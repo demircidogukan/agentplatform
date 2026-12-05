@@ -14,9 +14,12 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
+import threading
 import time
 import uuid
 from pathlib import Path
+from typing import Any
 
 from .schema import Canvas, Edge, ModelProfile, Node, Project
 
@@ -41,11 +44,35 @@ def _check(project_id: str) -> str:
     return project_id
 
 
-def _write(path: Path, data: dict) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
-    tmp.replace(path)
+_path_locks: dict[Path, threading.RLock] = {}
+_path_locks_guard = threading.Lock()
+
+
+def path_lock(path: Path) -> threading.RLock:
+    """The lock for one data file. Hold it around a read-modify-write of that file;
+    read_json / write_json take it too (it is reentrant)."""
+    key = Path(path).resolve()
+    with _path_locks_guard:
+        return _path_locks.setdefault(key, threading.RLock())
+
+
+def read_json(path: Path, default: Any = None) -> Any:
+    with path_lock(path):
+        if not path.exists():
+            return default
+        return json.loads(path.read_text(encoding="utf-8"))
+
+
+def write_json(path: Path, data: Any, indent: int | None = 1) -> None:
+    """Atomic: written to a temporary file, then moved over the old one."""
+    with path_lock(path):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(path.name + ".tmp")
+        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=indent, default=str), encoding="utf-8")
+        tmp.replace(path)
+
+
+_write = write_json
 
 
 def list_projects() -> list[dict]:
@@ -75,7 +102,9 @@ def save_project(project: Project) -> Project:
 
 
 def delete_project(project_id: str) -> None:
+    """The project document and its caches (conversations: Runtime.delete_project)."""
     (PROJECTS / f"{_check(project_id)}.json").unlink(missing_ok=True)
+    shutil.rmtree(RUNTIME / project_id, ignore_errors=True)
 
 
 def new_project(name: str, interactive: bool = True) -> Project:

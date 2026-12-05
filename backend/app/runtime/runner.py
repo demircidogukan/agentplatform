@@ -16,9 +16,9 @@ Events (type → data):
 from __future__ import annotations
 
 import asyncio
-import json
 import time
 import uuid
+from contextlib import aclosing
 from dataclasses import dataclass
 from typing import Any, AsyncIterator
 
@@ -90,6 +90,21 @@ class Runtime:
         else:
             self._compiled.pop(project_id, None)
 
+    async def delete_project(self, project_id: str) -> int:
+        """Forget the compiled flow and delete the project's conversations from the
+        checkpointer. Returns how many conversations were deleted."""
+        self.forget(project_id)
+        if self.checkpointer is None:
+            return 0
+        prefix = f"{project_id}:"
+        threads = {
+            tid async for c in self.checkpointer.alist(None)
+            if str(tid := c.config["configurable"].get("thread_id", "")).startswith(prefix)
+        }
+        for tid in threads:
+            await self.checkpointer.adelete_thread(tid)
+        return len(threads)
+
     @staticmethod
     def config(project_id: str, conversation_id: str, trace_id: str | None = None) -> dict[str, Any]:
         return {
@@ -141,11 +156,25 @@ class Runtime:
         new = conversation_id is None
         conversation_id = conversation_id or uuid.uuid4().hex
         config = self.config(project.id, conversation_id, trace_id)
-        lock = self._locks.setdefault(config["configurable"]["thread_id"], asyncio.Lock())
+        thread_id = config["configurable"]["thread_id"]
+        lock = self._locks.setdefault(thread_id, asyncio.Lock())
         if lock.locked():
             yield {"type": "error", "message": "This conversation is still answering the previous message"}
             return
 
+        try:
+            # aclosing: when the caller stops reading early, the lock is released right away.
+            async with aclosing(self._locked_turn(lock, graph, config, project, new, conversation_id, trace_id,
+                                                  message, state, started)) as events:
+                async for event in events:
+                    yield event
+        finally:
+            if not lock.locked():  # nobody waits on these locks: drop it so the map doesn't grow
+                self._locks.pop(thread_id, None)
+
+    async def _locked_turn(self, lock: asyncio.Lock, graph: Any, config: dict[str, Any], project: Project, new: bool,
+                           conversation_id: str, trace_id: str, message: str | None, state: dict[str, Any] | None,
+                           started: float) -> AsyncIterator[dict[str, Any]]:
         async with lock:
             snap = await graph.aget_state(config)
             if not new and not snap.values:

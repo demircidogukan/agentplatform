@@ -123,8 +123,7 @@ def _tool_name(name: str, taken: set[str]) -> str:
 
 
 def list_kbs(project_id: str) -> list[dict]:
-    path = _meta_path(project_id)
-    kbs = json.loads(path.read_text(encoding="utf-8")) if path.exists() else []
+    kbs = storage.read_json(_meta_path(project_id), [])
     taken = {k["tool_name"] for k in kbs if k.get("tool_name")}
     for kb in kbs:  # bases made before they were tools lack these
         if not kb.get("tool_name"):
@@ -137,7 +136,12 @@ def list_kbs(project_id: str) -> list[dict]:
 
 
 def _save_kbs(project_id: str, kbs: list[dict]) -> None:
-    _meta_path(project_id).write_text(json.dumps(kbs, ensure_ascii=False, indent=2), encoding="utf-8")
+    storage.write_json(_meta_path(project_id), kbs, indent=2)
+
+
+def _locked(project_id: str):
+    """Hold around a read-modify-write of a project's knowledge-base list."""
+    return storage.path_lock(_meta_path(project_id))
 
 
 def get_kb(project_id: str, kb_id: str) -> dict:
@@ -150,16 +154,22 @@ def get_kb(project_id: str, kb_id: str) -> dict:
 def create_kb(project_id: str, name: str, embedding_model: str | None = None, description: str = "") -> dict:
     kb_id = f"kb-{_secrets.token_hex(3)}"
     name = name or "Knowledge base"
-    kbs = list_kbs(project_id)
-    kb = {"id": kb_id, "name": name, "description": description,
-          "tool_name": _tool_name(name, {k["tool_name"] for k in kbs}), "top_k": 3, "threshold": 0.3,
-          "collection": f"{project_id}--{kb_id}", "count": 0, "fields": {},
-          "embedding_model": embedding_model or "", "updated_at": datetime.now().isoformat(timespec="seconds")}
-    _save_kbs(project_id, kbs + [kb])
+    with _locked(project_id):
+        kbs = list_kbs(project_id)
+        kb = {"id": kb_id, "name": name, "description": description,
+              "tool_name": _tool_name(name, {k["tool_name"] for k in kbs}), "top_k": 3, "threshold": 0.3,
+              "collection": f"{project_id}--{kb_id}", "count": 0, "fields": {},
+              "embedding_model": embedding_model or "", "updated_at": datetime.now().isoformat(timespec="seconds")}
+        _save_kbs(project_id, kbs + [kb])
     return kb
 
 
 def update_kb(project_id: str, kb_id: str, patch: dict) -> dict:
+    with _locked(project_id):
+        return _update_kb(project_id, kb_id, patch)
+
+
+def _update_kb(project_id: str, kb_id: str, patch: dict) -> dict:
     kbs = list_kbs(project_id)
     kb = next(k for k in kbs if k["id"] == kb_id)
     tool_name = patch.get("tool_name")
@@ -188,7 +198,8 @@ def delete_kb(project_id: str, kb_id: str) -> None:
         client().delete_collection(kb["collection"])
     except Exception:
         pass
-    _save_kbs(project_id, [k for k in list_kbs(project_id) if k["id"] != kb_id])
+    with _locked(project_id):
+        _save_kbs(project_id, [k for k in list_kbs(project_id) if k["id"] != kb_id])
 
 
 def delete_project_kbs(project_id: str) -> None:
@@ -270,8 +281,9 @@ def import_records(project_id: str, kb_id: str, records: list[dict], mode: str) 
 
     schema = {"text": models.PayloadSchemaType.KEYWORD, "integer": models.PayloadSchemaType.INTEGER,
               "number": models.PayloadSchemaType.FLOAT, "boolean": models.PayloadSchemaType.BOOL}
-    kbs = list_kbs(project_id)
-    kb = next(k for k in kbs if k["id"] == kb_id)
+    # The embedding and Qdrant work runs unlocked on a copy; only the fields an import
+    # changes are merged back at the end, so edits made meanwhile are kept.
+    kb = next(k for k in list_kbs(project_id) if k["id"] == kb_id)
     target = _target(kb)
     qc = client()
     vectors = embed([f"{r['question']}\n{r['answer']}" for r in records], target)
@@ -307,8 +319,12 @@ def import_records(project_id: str, kb_id: str, records: list[dict], mode: str) 
 
     kb["count"] = qc.count(kb["collection"], exact=True).count
     kb["updated_at"] = datetime.now().isoformat(timespec="seconds")
-    _save_kbs(project_id, kbs)
-    return kb
+    with _locked(project_id):
+        kbs = list_kbs(project_id)
+        current = next(k for k in kbs if k["id"] == kb_id)  # StopIteration: deleted meanwhile
+        current.update({k: kb[k] for k in ("fields", "embedding", "count", "updated_at")})
+        _save_kbs(project_id, kbs)
+    return current
 
 
 def preview(project_id: str, kb_id: str, limit: int = 50) -> list[dict]:

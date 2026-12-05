@@ -102,8 +102,9 @@ class InstructionMiddleware(AgentMiddleware[InstructionState]):
         static_description = agent_description if isinstance(agent_description, str) else ""
         self.selector = InstructionSelector(self.llm, self.settings, self.instructions, links, self.prefilter,
                                             self.glossary, f"{agent_name}. {static_description}".strip())
+        # Turns in progress, by instruction_turn_id. Removed in aafter_agent, or by
+        # _drop_stale_turns when a turn failed before reaching it.
         self._turns: dict[str, TurnContext] = {}
-        self._tools_prepared: set[str] = set()
         self._ready = False
         self._init_lock = asyncio.Lock()
 
@@ -135,6 +136,7 @@ class InstructionMiddleware(AgentMiddleware[InstructionState]):
             runtime_context=getattr(runtime, "context", None),
             reasoning_level=self.settings.reasoning_level,
         )
+        self._drop_stale_turns()
         self._turns[turn_id] = ctx
         events.status("processing", "Thinking")
 
@@ -156,6 +158,11 @@ class InstructionMiddleware(AgentMiddleware[InstructionState]):
                     value = await value
             out.append((cv, value))
         return out
+
+    def _drop_stale_turns(self) -> None:
+        cutoff = time.monotonic() - self.settings.turn_ttl_seconds
+        for turn_id in [t for t, c in self._turns.items() if c.started_at < cutoff]:
+            del self._turns[turn_id]
 
     def _ctx(self, state: Any) -> TurnContext | None:
         return self._turns.get((state or {}).get("instruction_turn_id", ""))
@@ -191,15 +198,14 @@ class InstructionMiddleware(AgentMiddleware[InstructionState]):
             return await handler(request)
 
         tools_by_name = {n: t for t in request.tools if (n := _tool_name(t))}
-        turn_id = request.state["instruction_turn_id"]
-        if turn_id not in self._tools_prepared:
+        if not ctx.tools_prepared:
             ctx.all_tools = [t for t in request.tools if hasattr(t, "name")]
             try:
                 await self.selector.prepare_tools(ctx, ctx.all_tools)
             except Exception as exc:
                 ctx.available_tools = list(tools_by_name)
                 events.emit("warning", where="tool_selection", error=repr(exc))
-            self._tools_prepared.add(turn_id)
+            ctx.tools_prepared = True
 
         ctx.steps += 1
         retries = 0
@@ -416,8 +422,6 @@ class InstructionMiddleware(AgentMiddleware[InstructionState]):
     async def aafter_agent(self, state: InstructionState, runtime: Any) -> dict[str, Any] | None:
         turn_id = state.get("instruction_turn_id", "")
         ctx = self._turns.pop(turn_id, None)
-        self._tools_prepared.discard(turn_id)
-        self.selector.forget_tool_instructions()
         if ctx is None:
             return None
         events.status("ready")

@@ -14,6 +14,7 @@ import math
 import json
 import os
 import time
+import weakref
 from typing import Any, TypeVar, Sequence
 
 import httpx
@@ -25,6 +26,18 @@ from .config import OPENROUTER_URL, ModelRoutes, Route
 DECISIONS_URL = "https://openrouter.ai/api/alpha/decisions"
 
 T = TypeVar("T", bound=BaseModel)
+
+# One connection pool per event loop, shared by every LLMClient. Clients are created per
+# compiled flow (every save recompiles), so a pool per client would leak sockets.
+_SHARED_HTTP: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, httpx.AsyncClient]" = weakref.WeakKeyDictionary()
+
+
+def _shared_http() -> httpx.AsyncClient:
+    loop = asyncio.get_running_loop()
+    client = _SHARED_HTTP.get(loop)
+    if client is None or client.is_closed:
+        client = _SHARED_HTTP[loop] = httpx.AsyncClient(timeout=None)
+    return client
 
 
 def _strict(schema: dict[str, Any]) -> dict[str, Any]:
@@ -69,7 +82,7 @@ class LLMClient:
         self.routes = routes
         self.base_url = base_url.rstrip("/")
         self.api_key = api_key or os.environ.get("OPENROUTER_API_KEY")
-        self._http = httpx.AsyncClient(timeout=timeout)
+        self.timeout = timeout
         self._embedding_cache: dict[str, list[float]] = {}
         self._embedding_locks: dict[str, asyncio.Future[list[float]]] = {}
         # Which structured-output mode worked per (model, schema).
@@ -186,7 +199,7 @@ class LLMClient:
     async def _post_with_retry(self, url: str, body: dict[str, Any], key: str | None, attempts: int = 4) -> httpx.Response:
         """Retry rate limits and transient provider errors with backoff."""
         for attempt in range(attempts):
-            r = await self._http.post(url, json=body, headers=self._headers(key))
+            r = await _shared_http().post(url, json=body, headers=self._headers(key), timeout=self.timeout)
             if r.status_code not in (429, 500, 502, 503, 504) or attempt == attempts - 1:
                 return r
             wait = float(r.headers.get("retry-after") or 0) or min(2 ** attempt * 2, 20)
@@ -290,4 +303,4 @@ class LLMClient:
         return answers
 
     async def aclose(self) -> None:
-        await self._http.aclose()
+        """Nothing to release: the connection pool is shared per event loop."""

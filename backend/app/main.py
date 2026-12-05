@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import time
 from contextlib import asynccontextmanager
@@ -26,11 +27,12 @@ from .compiler.build import CompileError  # noqa: E402
 from .compiler.tools import list_mcp_tools, params_from_schema, run_python  # noqa: E402
 from .compiler.validate import has_errors, validate  # noqa: E402
 from .conversations import ConversationService  # noqa: E402
-from .runtime.models import ENGINE_ROLES, builtin_defaults  # noqa: E402
+from .runtime.models import ENGINE_ROLES, ModelError, builtin_defaults  # noqa: E402
 from .runtime.runner import Runtime, _starting_values  # noqa: E402
 from .schema import McpServer, ModelProfile, Project  # noqa: E402
 
 PUBLIC_BASE_URL = os.environ.get("PUBLIC_BASE_URL", "")
+log = logging.getLogger("agent_studio")
 
 
 @asynccontextmanager
@@ -103,15 +105,19 @@ def save_project(project_id: str, body: Project, request: Request) -> dict:
 
 
 @app.delete("/api/projects/{project_id}")
-def delete_project(project_id: str, request: Request) -> dict:
+async def delete_project(project_id: str, request: Request) -> dict:
     _project(project_id)
     storage.delete_project(project_id)
-    runtime(request).forget(project_id)
+    # The rest is best effort: the project is gone either way.
+    try:
+        await runtime(request).delete_project(project_id)
+    except Exception:
+        log.exception("Could not delete the conversations of project %s", project_id)
     for cleanup in (knowledge.delete_project_kbs, testing.delete_project, conversations.delete_project_log):
         try:
             cleanup(project_id)
         except Exception:
-            pass
+            log.exception("Cleanup %s failed for project %s", cleanup.__name__, project_id)
     return {"ok": True}
 
 
@@ -329,6 +335,8 @@ async def conversation(project_id: str, conversation_id: str, request: Request) 
         found = await runtime(request).history(_project(project_id), conversation_id)
     except CompileError as exc:
         raise HTTPException(422, f"The flow has errors: {exc}"[:600])
+    except ModelError as exc:
+        raise HTTPException(422, str(exc)[:600])
     if found is None:
         raise HTTPException(404, "Conversation not found")
     return found

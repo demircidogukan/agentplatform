@@ -8,7 +8,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ValidationError
 
-from ..runtime.models import (CONVERSATION, DECISION, EMBEDDING, ENGINE_ROLES, ROLE_KINDS, ModelError,
+from ..runtime.models import (CONVERSATION, EMBEDDING, ENGINE_ROLES, ROLE_KINDS, ModelError,
                               Models)
 from ..schema import (
     AGENT_NODE_TYPES,

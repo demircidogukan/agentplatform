@@ -76,6 +76,9 @@ class Settings:
     reasoning_level: ReasoningLevel = ReasoningLevel.MEDIUM
     max_steps: int = 10
     max_check_retries: int = 2
+    # A turn that never reaches after_agent (it failed or was cancelled) is dropped from
+    # memory once it is this old.
+    turn_ttl_seconds: float = 3600.0
     # 0 = offer every tool; otherwise the best N (instruction tools first, then by score).
     max_tools: int = 0
     # With this many instructions or fewer, all of them are always in play (no selection work).

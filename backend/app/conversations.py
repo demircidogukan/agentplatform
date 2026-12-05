@@ -13,7 +13,8 @@ import sqlite3
 import threading
 import time
 import uuid
-from typing import Any, AsyncIterator
+from contextlib import contextmanager
+from typing import Any, AsyncIterator, Iterator
 
 from . import storage
 from .runtime.runner import Runtime
@@ -31,14 +32,24 @@ CREATE TABLE IF NOT EXISTS conversations (
   id TEXT PRIMARY KEY, project_id TEXT, created REAL, source TEXT, label TEXT, initial_state TEXT);
 """
 _lock = threading.Lock()
+_conn: sqlite3.Connection | None = None
 
 
-def _db() -> sqlite3.Connection:
-    DB.parent.mkdir(parents=True, exist_ok=True)
-    con = sqlite3.connect(DB)
-    con.row_factory = sqlite3.Row
-    con.executescript(_SCHEMA)
-    return con
+@contextmanager
+def _db() -> Iterator[sqlite3.Connection]:
+    """The process's one connection to the request log (opened and set up once), inside a
+    transaction. Serialized by _lock: the API calls this from worker threads and the event loop."""
+    global _conn
+    with _lock:
+        if _conn is None:
+            DB.parent.mkdir(parents=True, exist_ok=True)
+            con = sqlite3.connect(DB, check_same_thread=False)
+            con.row_factory = sqlite3.Row
+            con.execute("PRAGMA journal_mode=WAL")
+            con.executescript(_SCHEMA)
+            _conn = con
+        with _conn:
+            yield _conn
 
 
 def _titles(project: Project) -> dict[str, tuple[str, str]]:
@@ -139,13 +150,13 @@ class ConversationService:
     # ── storage ─────────────────────────────────────────────────────────────
     @staticmethod
     def _new_conversation(project_id: str, cid: str, source: str, label: str, state: dict | None) -> None:
-        with _lock, _db() as con:
+        with _db() as con:
             con.execute("INSERT OR IGNORE INTO conversations VALUES (?,?,?,?,?,?)",
                         (cid, project_id, time.time(), source, label, json.dumps(state or {}, ensure_ascii=False, default=str)))
 
     @staticmethod
     def _log(rid, project_id, ts, source, label, trace_id, cid, message, reply, status, http_status, error, ms, detail) -> None:
-        with _lock, _db() as con:
+        with _db() as con:
             con.execute("INSERT INTO requests VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                         (rid, project_id, ts, source, label, trace_id, cid, message,
                          json.dumps(reply, ensure_ascii=False), status, http_status, error, ms,
@@ -174,7 +185,7 @@ def list_requests(project_id: str, *, trace_id: str = "", conversation_id: str =
             except ValueError:
                 pass
     sql = " AND ".join(where)
-    with _lock, _db() as con:
+    with _db() as con:
         total = con.execute(f"SELECT COUNT(*) FROM requests WHERE {sql}", args).fetchone()[0]
         rows = con.execute(f"SELECT id, ts, source, label, trace_id, conversation_id, message, reply, status, http_status, "
                            f"error, duration_ms FROM requests WHERE {sql} ORDER BY ts DESC LIMIT ? OFFSET ?",
@@ -189,7 +200,7 @@ def list_requests(project_id: str, *, trace_id: str = "", conversation_id: str =
 
 
 def conversation_log(project_id: str, cid: str) -> dict | None:
-    with _lock, _db() as con:
+    with _db() as con:
         conv = con.execute("SELECT * FROM conversations WHERE id = ? AND project_id = ?", (cid, project_id)).fetchone()
         rows = con.execute("SELECT * FROM requests WHERE conversation_id = ? AND project_id = ? ORDER BY ts",
                            (cid, project_id)).fetchall()
@@ -207,6 +218,6 @@ def conversation_log(project_id: str, cid: str) -> dict | None:
 
 
 def delete_project_log(project_id: str) -> None:
-    with _lock, _db() as con:
+    with _db() as con:
         con.execute("DELETE FROM requests WHERE project_id = ?", (project_id,))
         con.execute("DELETE FROM conversations WHERE project_id = ?", (project_id,))

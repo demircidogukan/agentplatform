@@ -22,6 +22,14 @@ The bank example's `get_card_limits` / `get_recent_transactions` tools call the 
 .venv\Scripts\python -m mcp_servers.bank   # http://127.0.0.1:8100/mcp
 ```
 
+## Tests
+
+```powershell
+uv pip install --python .venv -r requirements-dev.txt
+.venv\Scripts\python -m pytest        # offline: models are faked in tests/conftest.py
+.venv\Scripts\python -m ruff check .
+```
+
 ## Layout
 
 ```

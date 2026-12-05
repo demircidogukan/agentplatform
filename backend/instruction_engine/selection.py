@@ -13,6 +13,7 @@ prune():  after the turn, keep the active set bounded.
 from __future__ import annotations
 
 import asyncio
+import time
 from dataclasses import dataclass, field
 from enum import IntEnum
 from typing import Any, Sequence
@@ -69,6 +70,8 @@ class TurnContext:
     last_visible_at: float | None = None
     giving_up: bool = False
     all_tools: list[Any] = field(default_factory=list)
+    tools_prepared: bool = False  # tool scoring runs once, at the first model call
+    started_at: float = field(default_factory=time.monotonic)
 
     @property
     def summary(self) -> str | None:
@@ -389,7 +392,7 @@ class InstructionSelector:
                     survivors.pop(iid)
 
         ctx.matched = sorted(survivors.values(), key=lambda e: (-e.instruction.priority, e.instruction.id))
-        ctx.overridden = [self.instructions[iid] for iid in sorted(overridden) if iid in self.instructions]
+        ctx.overridden = [turn[iid].instruction for iid in sorted(overridden) if iid in turn]
         ctx.blocked = blocked
         ctx.active_set = active | set(survivors)  # selected instructions join the active set
 
@@ -462,14 +465,14 @@ class InstructionSelector:
             by_predicate = await self._predicates([i for i in gated if i.exact], ctx)
             checked = await self._relevance_check([i for i in gated if not i.exact], ctx)
             evaluations = [e for e in by_predicate + checked if e.relevant]
-        # Instructions a tool returned: this turn only.
+        # Instructions a tool returned: this turn only. They live on the turn (ctx.matched),
+        # never in self.instructions, which every conversation of the agent shares.
         for n, payload in enumerate(ctx.tool_returned_instructions, start=1):
             iid = f"<tool-instruction-{n}>"
             if iid in matched_ids:
                 continue
             ins = Instruction(id=iid, when=payload.get("when"), then=payload.get("then") or payload.get("content", ""),
                               priority=payload.get("priority", 0))
-            self.instructions.setdefault(iid, ins)
             evaluations.append(Evaluation(ins, True, 1.0, f"Returned by tool {payload.get('_tool', '')}.", "tool"))
         if evaluations:
             self._record(ctx, evaluations, append=True)
@@ -478,10 +481,6 @@ class InstructionSelector:
                 ctx.terms.setdefault(tid, len(ctx.user_messages()))
         ctx.tool_outputs.clear()
         self._select_tools(ctx, tools)
-
-    def forget_tool_instructions(self) -> None:
-        for iid in [i for i in self.instructions if i.startswith("<tool-instruction")]:
-            del self.instructions[iid]
 
     # ── post-turn: prune the active set ──────────────────────────────────────
     def prune(self, ctx: TurnContext) -> None:
