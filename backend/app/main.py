@@ -16,7 +16,7 @@ from fastapi.middleware.cors import CORSMiddleware
 load_dotenv(Path(__file__).resolve().parents[1] / ".env")
 load_dotenv(Path(__file__).resolve().parents[2] / "env")  # the repo-level key file
 
-from . import storage, testing  # noqa: E402
+from . import migrations, storage, testing  # noqa: E402
 from .api import ROUTERS  # noqa: E402
 from .conversations import ConversationService  # noqa: E402
 from .runtime.runner import Runtime  # noqa: E402
@@ -27,7 +27,7 @@ async def lifespan(app: FastAPI):
     from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 
     storage.DATA.mkdir(parents=True, exist_ok=True)
-    storage.migrate_project_models()
+    migrations.migrate_project_models()
     async with AsyncSqliteSaver.from_conn_string(str(storage.CHECKPOINTS)) as saver:
         app.state.runtime = Runtime(saver)
         app.state.convs = ConversationService(app.state.runtime)

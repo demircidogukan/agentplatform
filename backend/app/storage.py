@@ -28,6 +28,9 @@ PROJECTS = DATA / "projects"
 SECRETS = DATA / "secrets"
 RUNTIME = DATA / "runtime"
 CHECKPOINTS = DATA / "checkpoints.db"
+REQUESTS_DB = DATA / "requests.db"
+KBS = DATA / "kbs"
+TESTS = DATA / "tests"
 MODELS = DATA / "models.json"
 MODEL_SECRETS = SECRETS / "_models.json"
 
@@ -163,7 +166,7 @@ def models_version() -> float:
 
 
 def kbs_version(project_id: str) -> float:
-    path = DATA / "kbs" / f"{_check(project_id)}.json"
+    path = KBS / f"{_check(project_id)}.json"
     return path.stat().st_mtime if path.exists() else 0.0
 
 
@@ -182,42 +185,6 @@ def save_model_secrets(updates: dict[str, str | None]) -> dict[str, str]:
             secrets.pop(key, None)
     _write(MODEL_SECRETS, secrets)
     return secrets
-
-
-def migrate_project_models() -> None:
-    """Earlier projects kept their own model list: move it into the shared one and pin
-    every box that used the project default to that model."""
-    shared = {m.id: m for m in load_models()}
-    secrets = load_model_secrets()
-    changed_models = False
-    for path in PROJECTS.glob("*.json"):
-        raw = json.loads(path.read_text(encoding="utf-8"))
-        if "models" not in raw and "default_model" not in raw and "engine_models" not in raw:
-            continue
-        for m in raw.get("models") or []:
-            if m.get("id") and m["id"] not in shared:
-                shared[m["id"]] = ModelProfile.model_validate(m)
-                changed_models = True
-        old_secrets = SECRETS / path.name
-        if old_secrets.exists():
-            for k, v in json.loads(old_secrets.read_text(encoding="utf-8")).items():
-                secrets.setdefault(k, v)
-            old_secrets.unlink()
-        default = raw.get("default_model") or next(iter(shared), None)
-        engine = {k: v for k, v in (raw.get("engine_models") or {}).items() if v}
-        for n in (raw.get("flow") or {}).get("nodes", []):
-            data = n.setdefault("data", {})
-            if n.get("type") in ("agent", "llm") or (n.get("type") == "router" and data.get("mode") == "llm"):
-                data["model"] = data.get("model") or default
-            if n.get("type") == "agent" and engine:
-                data["engine_models"] = {**engine, **(data.get("engine_models") or {})}
-        for k in ("models", "default_model", "engine_models"):
-            raw.pop(k, None)
-        _write(path, raw)
-    if changed_models:
-        save_models(list(shared.values()))
-    if secrets:
-        _write(MODEL_SECRETS, secrets)
 
 
 def runtime_dir(project_id: str) -> Path:

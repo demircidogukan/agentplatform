@@ -30,13 +30,13 @@ from typing import Any
 
 import httpx
 
-from . import storage
+from . import migrations, storage
 from .runtime.models import Models
 
 QDRANT_URL = os.environ.get("QDRANT_URL", "http://127.0.0.1:6333")
 RESERVED = {"question", "answer", "id"}
 FIELD_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
-KB_DIR = storage.DATA / "kbs"
+KB_DIR = storage.KBS
 
 FORMAT_RULES = [
     "question (required): what a customer might ask",
@@ -124,15 +124,7 @@ def _tool_name(name: str, taken: set[str]) -> str:
 
 def list_kbs(project_id: str) -> list[dict]:
     kbs = storage.read_json(_meta_path(project_id), [])
-    taken = {k["tool_name"] for k in kbs if k.get("tool_name")}
-    for kb in kbs:  # bases made before they were tools lack these
-        if not kb.get("tool_name"):
-            kb["tool_name"] = _tool_name(kb["name"], taken)
-            taken.add(kb["tool_name"])
-        kb.setdefault("description", "")
-        kb.setdefault("top_k", 3)
-        kb.setdefault("threshold", 0.3)
-    return kbs
+    return migrations.upgrade_kbs(kbs, _tool_name)
 
 
 def _save_kbs(project_id: str, kbs: list[dict]) -> None:

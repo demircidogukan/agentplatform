@@ -71,6 +71,29 @@ def _is_openrouter(url: str) -> bool:
     return "openrouter.ai" in url
 
 
+def build_chat_model(route: Route, *, base_url: str | None = None, api_key: str | None = None,
+                     stream_usage: bool = False):
+    """The one place a Route becomes a LangChain ChatOpenAI. base_url / api_key
+    default to the route's own."""
+    from langchain_openai import ChatOpenAI
+
+    url = base_url if base_url is not None else route.base_url
+    key = api_key if api_key is not None else route.api_key
+    extra: dict[str, Any] = {}
+    if _is_openrouter(url or ""):
+        extra["usage"] = {"include": True}
+        if route.provider:
+            extra["provider"] = route.provider
+    if route.reasoning:
+        extra["reasoning"] = {"effort": route.reasoning}
+    kwargs: dict[str, Any] = {}
+    if route.temperature is not None:
+        kwargs["temperature"] = route.temperature
+    if stream_usage:
+        kwargs["stream_usage"] = True
+    return ChatOpenAI(model=route.model, base_url=url, api_key=key or "none", extra_body=extra or None, **kwargs)
+
+
 class LLMClient:
     def __init__(
         self,
@@ -100,21 +123,9 @@ class LLMClient:
 
     # ── reply: a LangChain chat model ──────────────────────────────────────
     def chat_model(self, route: Route | None = None):
-        from langchain_openai import ChatOpenAI
-
         route = route or self.routes.reply
         url, key = self._endpoint(route)
-        extra: dict[str, Any] = {}
-        if _is_openrouter(url):
-            extra["usage"] = {"include": True}
-            if route.provider:
-                extra["provider"] = route.provider
-        if route.reasoning:
-            extra["reasoning"] = {"effort": route.reasoning}
-        kwargs: dict[str, Any] = {}
-        if route.temperature is not None:
-            kwargs["temperature"] = route.temperature
-        return ChatOpenAI(model=route.model, base_url=url, api_key=key or "none", extra_body=extra or None, **kwargs)
+        return build_chat_model(route, base_url=url, api_key=key)
 
     # ── schematic: one JSON object matching a Pydantic schema ──────────────
     async def schematic(

@@ -44,6 +44,7 @@ app/
     chat.py           /api/v1/agents/{id}/chat (JSON or SSE) + conversation history
     request_log.py    request log
     scenarios.py      scenario test suite + runs
+  migrations.py       every upgrade of old saved data (projects, model list, knowledge bases)
   schema.py           project document: flow canvas, model profiles, typed box data
   templating.py       Jinja (state, args, today…; normalize, digits, add_days, to_date)
   compiler/

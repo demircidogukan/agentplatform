@@ -9,7 +9,7 @@ from __future__ import annotations
 import os
 from typing import Any
 
-from instruction_engine import OPENROUTER_URL, LLMClient, ModelRoutes, Route
+from instruction_engine import OPENROUTER_URL, LLMClient, ModelRoutes, Route, build_chat_model
 
 from .. import storage
 from ..schema import EngineModels, ModelProfile
@@ -117,18 +117,7 @@ def route_for(profile: ModelProfile, secrets: dict[str, str]) -> Route:
 
 
 def chat_model(route: Route) -> Any:
-    from langchain_openai import ChatOpenAI
-
-    extra: dict[str, Any] = {}
-    if "openrouter.ai" in (route.base_url or ""):
-        extra["usage"] = {"include": True}
-    if route.reasoning:
-        extra["reasoning"] = {"effort": route.reasoning}
-    kwargs: dict[str, Any] = {}
-    if route.temperature is not None:
-        kwargs["temperature"] = route.temperature
-    return ChatOpenAI(model=route.model, base_url=route.base_url, api_key=route.api_key or "none",
-                      extra_body=extra or None, stream_usage=True, **kwargs)
+    return build_chat_model(route, stream_usage=True)
 
 
 def builtin_defaults() -> dict[str, str]:

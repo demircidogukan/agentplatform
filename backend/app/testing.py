@@ -40,7 +40,7 @@ from . import storage
 from .conversations import ConversationService
 from .runtime.models import Models
 
-TESTS_DIR = storage.DATA / "tests"
+TESTS_DIR = storage.TESTS
 MAX_RUNS_KEPT = 30
 CONCURRENCY = 3
 OPS = ["equals", "not_equals", "contains", "greater_than", "less_than", "is_empty", "not_empty"]

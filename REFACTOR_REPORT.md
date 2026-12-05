@@ -129,6 +129,7 @@ Risk = risk of making the change.
 | 3 | **Remove legacy engine** (needs your OK) and write `instruction_engine/README.md` (pipeline + event list, English, short). | `parlant_middleware/`, `instruction_engine/` | backend import + tests |
 | 4 | **Split `main.py`** into routers; move handler logic into services. URLs and payloads unchanged. | `app/main.py`, `app/api/*.py` | tests + an API smoke test against every route |
 | 5 | **Consolidation**: migrations in one module (A3), data paths in storage (A4), one chat-model factory / embedding path (A5), engine public exports (A6). | `schema.py`, `storage.py`, `knowledge.py`, `runtime/models.py`, `instruction_engine/__init__.py` | tests incl. loading old-format project fixtures |
+| 5b | **One folder per box type** (requested): `backend/app/nodes/<type>/` and `frontend/src/nodes/<type>/`, each type built on a shared base; a registry replaces the per-type branches in `schema`, `build`, `validate`, `agent_canvas`, `nodes.jsx` and `Editors.jsx`. Project file format and API unchanged. A file plan comes first for approval. | `app/nodes/`, `src/nodes/` | tests + route/OpenAPI diff + loading every real project with old and new code |
 | 6 | **Frontend**: split `Editors.jsx`, extract hooks from `App.jsx`, use server-provided roles (A7). | `frontend/src/**` | `npm run build` + preview check of each editor |
 | 7 | **Docs**: root `AGENTS.md` (incl. add-a-box checklist), refresh `frontend/README.md`, keep backend README as the architecture doc (no separate ARCHITECTURE.md unless you want one). | docs only | review |
 | 8 | **Security hardening** per your deployment answer (S1, S2). | `main.py`, `compiler/tools.py`, `storage.py` | tests |
@@ -148,9 +149,16 @@ Explicitly **not** proposed: rewrites, TypeScript migration, new frameworks, a f
 - Step 3: `parlant_middleware/` deleted (nothing imported it; history stays in git). `backend/instruction_engine/README.md` written: files, one turn step by step, state keys, failure policy.
 - Step 4: `main.py` (455 lines) split into `app/api/` (one `APIRouter` per area + `deps.py`); `main.py` keeps only setup (50 lines). Verified: the same 30 routes (method, path, name) and a byte-identical OpenAPI schema before and after; tests pass; read-only GET smoke test of every area against real data, no server errors. Deviation: handler logic was **not** moved into service modules (pure move, no behaviour change); that can be a later, separate step if wanted.
 
+- Between Steps 4 and 5 (outside this roadmap): per-turn tool gates landed (`3193e84`), together with the engine package-root exports (A6) and a retried atomic replace for Windows ("Access denied" while another process has the file open). Instruction→tool edges keep meaning "uses" (`ac4b6c0`).
+- Step 5:
+  - A3: every upgrade of old saved data is in `app/migrations.py` (project box upgrades, the per-project model list move, knowledge-base fields), with an index of old fields still read in place. 8 tests in `tests/test_migrations.py` were written first and passed on the old code; all 6 real projects and examples load to identical documents with the old and new code.
+  - A4: all data paths are defined in `storage.py`.
+  - A5: one `build_chat_model` (engine) replaces the two `ChatOpenAI` factories; each caller keeps its exact options (app: `stream_usage`; engine: OpenRouter `provider`), pinned by a test. Deviation: the two embedding paths stay separate. `knowledge.embed` is synchronous and runs in threads from sync endpoints and tools; moving it onto the async `LLMClient.embed` would make the knowledge module async, a larger change than this step allows.
+  - A6: done earlier (see above).
+
 ## 4. Decisions
 
 1. **`parlant_middleware/`** — decided: delete. Done.
 2. **Dev tooling** — `pytest` and `ruff` added as dev-only dependencies. ESLint for the frontend: still open.
 3. **Deployment model** — decided: local, single user for now. S1 (security hardening, Step 8) stays low priority; revisit before any network exposure.
-4. **Scope** — Steps 0–4 done; later steps one at a time with approval.
+4. **Scope** — Steps 0–5 done; later steps one at a time with approval.

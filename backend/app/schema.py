@@ -88,67 +88,11 @@ class Project(Loose):
     updated_at: float = 0.0
 
     @model_validator(mode="after")
-    def _upgrade_start_box(self) -> "Project":
-        """Projects saved before the State box had a "start" box with a greeting."""
-        for node in self.flow.nodes:
-            if node.type == "start":
-                node.type = "state"
-                node.data.pop("greeting", None)
-                if node.data.get("title") == "Start":
-                    node.data["title"] = "State"
-        return self
+    def _upgrade(self) -> "Project":
+        """Projects saved in older shapes are upgraded on load (app/migrations.py)."""
+        from .migrations import upgrade_project
 
-    @model_validator(mode="after")
-    def _upgrade_end_boxes(self) -> "Project":
-        """"End" boxes became the single Response block: merge them into the first one."""
-        ends = [n for n in self.flow.nodes if n.type == "end"]
-        if not ends:
-            return self
-        keep = next((n for n in self.flow.nodes if n.type == "response"), ends[0])
-        gone = {n.id for n in ends if n is not keep}
-        keep.type = "response"
-        if keep.data.get("title") in (None, "End"):
-            keep.data["title"] = "Response"
-        self.flow.nodes = [n for n in self.flow.nodes if n.id not in gone]
-        seen, edges = set(), []
-        for e in self.flow.edges:
-            if e.target in gone:
-                e.target = keep.id
-            key = (e.source, e.sourceHandle, e.target, e.targetHandle)
-            if e.source not in gone and key not in seen:
-                seen.add(key)
-                edges.append(e)
-        self.flow.edges = edges
-        return self
-
-    @model_validator(mode="after")
-    def _upgrade_message_boxes(self) -> "Project":
-        """"Send message" boxes became Replies boxes with one reply. A reply ends the turn, so one
-        that had boxes after it is then reported by the validator."""
-        for node in self.flow.nodes:
-            if node.type != "message":
-                continue
-            title = node.data.get("title")
-            title = "Replies" if title in (None, "", "Send message") else title
-            node.type = "replies"
-            node.data = {"title": title, "replies": [{"id": "reply_1", "label": title, "text": node.data.get("text", "")}]}
-            for e in self.flow.edges:
-                if e.target == node.id:
-                    e.targetHandle = "reply_1"
-        return self
-
-    @model_validator(mode="after")
-    def _upgrade_knowledge_boxes(self) -> "Project":
-        """"Knowledge" boxes became tools of kind "knowledge" (name and description now come
-        from the knowledge base). Connections stay; "every turn" ones become searches too."""
-        for agent in self.flow.nodes:
-            for box in (agent.data.get("canvas") or {}).get("nodes", []):
-                if box.get("type") != "knowledge":
-                    continue
-                old = box.get("data") or {}
-                box["type"] = "tool"
-                box["data"] = {"kind": "knowledge", "kb_id": old.get("kb_id", ""),
-                               "filters": old.get("filters") or []}
+        upgrade_project(self)
         return self
 
 

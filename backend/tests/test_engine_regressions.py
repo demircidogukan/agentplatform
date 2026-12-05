@@ -70,3 +70,19 @@ async def test_c4_test_runs_are_held_until_they_finish(monkeypatch):
     release.set()
     await asyncio.sleep(0.01)
     assert runner._tasks == set()
+
+
+def test_one_chat_model_factory_keeps_each_callers_behaviour():
+    from app.runtime.models import chat_model
+    from instruction_engine import OPENROUTER_URL, Route
+
+    app_or = chat_model(Route("a/b", reasoning="low", temperature=0.2, base_url=OPENROUTER_URL, api_key="k"))
+    assert app_or.extra_body == {"usage": {"include": True}, "reasoning": {"effort": "low"}}
+    assert app_or.stream_usage is True and app_or.temperature == 0.2 and app_or.model_name == "a/b"
+
+    app_local = chat_model(Route("m", base_url="http://127.0.0.1:1234/v1"))
+    assert app_local.extra_body is None and app_local.openai_api_key.get_secret_value() == "none"
+
+    engine = LLMClient(ModelRoutes(), api_key="k").chat_model(Route("x/y", provider={"sort": "latency"}))
+    assert engine.extra_body == {"usage": {"include": True}, "provider": {"sort": "latency"}}
+    assert not engine.stream_usage

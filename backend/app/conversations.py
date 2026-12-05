@@ -20,7 +20,7 @@ from . import storage
 from .runtime.runner import Runtime
 from .schema import Project
 
-DB = storage.DATA / "requests.db"
+DB = storage.REQUESTS_DB
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS requests (
   id TEXT PRIMARY KEY, project_id TEXT, ts REAL, source TEXT, label TEXT, trace_id TEXT,
