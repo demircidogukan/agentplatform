@@ -1,7 +1,7 @@
 import { useState } from 'react'
-import { AGENT_DEFS } from './nodes.jsx'
+import { AGENT_DEFS } from './nodes/index.js'
 import { describeRows, fieldCatalog, nextNodeId, toolView, uid } from './logic.js'
-import { Examples, Threshold, JText, Conditions } from './Editors.jsx'
+import { Examples, Threshold, JText, Conditions } from './editors/widgets.jsx'
 
 // The inside of an agent: a circle with arms (Prompt, Tools, Terms, Facts).
 // The prompt is a tree of headings. Each heading may have a condition; a sub-heading counts only while its parent does.

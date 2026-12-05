@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { api } from './api.js'
-import { KINDS, isDecisionsApi, kindOf } from './Editors.jsx'
+import { KINDS, isDecisionsApi, kindOf } from './editors/widgets.jsx'
 
 const TAG_IDEAS = ['fast', 'good quality', 'cheap', 'free', 'reasoning', 'multilingual']
 

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { api } from './api.js'
-import { ModelSelect } from './Editors.jsx'
+import { ModelSelect } from './editors/widgets.jsx'
 
 export default function KnowledgeModal({ projectId, kbs, reload, onClose, models }) {
   const [sel, setSel] = useState(kbs[0]?.id || '')

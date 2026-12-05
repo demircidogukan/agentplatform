@@ -45,13 +45,19 @@ app/
     request_log.py    request log
     scenarios.py      scenario test suite + runs
   migrations.py       every upgrade of old saved data (projects, model list, knowledge bases)
-  schema.py           project document: flow canvas, model profiles, typed box data
+  schema.py           project document: flow canvas, model profiles, shared value types
   templating.py       Jinja (state, args, today…; normalize, digits, add_days, to_date)
+  nodes/              one folder per box type; adding a type = adding a folder
+    base.py           FlowNode / CanvasBox base classes, shared helpers
+    __init__.py       registry: finds flow/<type>/node.py and canvas/<type>/node.py (each exports NODE)
+    flow/<type>/      flow boxes: state, agent, llm, router, set_state, human_input, replies, response
+                      node.py = settings (Data), graph part (compile), checks (validate)
+      agent/canvas.py an Agent box's canvas → Instructions, Links, glossary, tools
+    canvas/<type>/    boxes inside an agent: instruction, condition, tool, glossary, context_value
+      tool/runtime.py tools at run time (mock cases, HTTP, Python, MCP, knowledge search)
   compiler/
-    build.py          project → StateGraph (state, agent, llm, router, end)
-    agent_canvas.py   an Agent box's canvas → Instructions, Links, glossary, tools
-    tools.py          mock tools (cases checked top to bottom, state updates)
-    validate.py       issues per box, shown on the canvas
+    build.py          project → StateGraph: compiles each box's part and wires the connections
+    validate.py       project-wide checks, then each box's own; issues shown on the canvas
   runtime/
     models.py         model profiles → chat models / engine routes
     runner.py         one conversation turn → event stream

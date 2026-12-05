@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { api } from './api.js'
 import { StateChanges, ToolCalls, show, when } from './Turn.jsx'
-import { ModelSelect } from './Editors.jsx'
+import { ModelSelect } from './editors/widgets.jsx'
 
 const OP_TEXT = { equals: 'equals', not_equals: 'is not', contains: 'contains', greater_than: '>', less_than: '<', is_empty: 'is empty', not_empty: 'is not empty' }
 const STATUS = { passed: '✓ passed', failed: '✗ failed', error: '⚠ error', running: '◌ running', queued: '… queued' }

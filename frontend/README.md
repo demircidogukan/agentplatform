@@ -23,8 +23,13 @@ $env:BACKEND_URL = "http://127.0.0.1:8001"; npm run dev   # backend on another p
 
 ```
 src/api.js        REST + SSE client
-src/nodes.jsx     box catalogue, box components, connection meanings
-src/Editors.jsx   editor panel per box type
+src/nodes/        one folder per box type; adding a type = adding a folder (and its backend twin)
+  index.js        registry: FLOW_DEFS / AGENT_DEFS from flow/*/index.jsx and canvas/*/index.jsx
+  flow/<type>/    index.jsx: the def (label, icon, new-box data, palette order), Box, Editor
+  canvas/<type>/  the same for boxes inside an agent (tool/ has its editor split in several files)
+  shared.jsx      Shell, Line, Pretty: what every box on a canvas is made of
+  edges.jsx       connection kinds and meanings, the labeled edge
+src/editors/      NodeEditor (side panel) + widgets.jsx (Field, JText, ModelSelect, Conditions…)
 src/Chat.jsx      test chat
 src/ModelsModal.jsx
 src/logic.js      condition rows ↔ Jinja, helpers

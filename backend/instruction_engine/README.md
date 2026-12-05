@@ -5,7 +5,7 @@ agent, decides which business instructions apply, which tools to offer, and
 optionally checks tool calls and replies against those instructions.
 
 The app uses it in `app/compiler/build.py` (one middleware per Agent node) and
-`app/compiler/agent_canvas.py` (turns the canvas into `Instruction`, `Link`,
+`app/nodes/flow/agent/canvas.py` (turns the canvas into `Instruction`, `Link`,
 `GlossaryTerm` and `ContextValue` objects). The package does not import `app`.
 
 ## Files
