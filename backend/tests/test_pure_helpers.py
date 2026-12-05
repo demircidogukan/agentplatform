@@ -115,3 +115,16 @@ def test_tool_contract_from_mock_tool():
     doc = tool_spec.openapi(p)
     assert "/tools/get_balance" in doc["paths"]
     assert "get_balance" in tool_spec.markdown(p)
+
+
+def test_diagnosis_prompt_names_every_box_type():
+    # The test-failure diagnosis is told what a project looks like; keep its box lists current.
+    import re
+
+    from app.nodes import CANVAS_BOXES, FLOW_NODES
+    from app.testing import DIAGNOSIS_PROMPT
+
+    flow_list = re.search(r"run for every user message \(([^)]*)\)", DIAGNOSIS_PROMPT).group(1)
+    assert sorted(t.strip() for t in flow_list.split(",")) == sorted(FLOW_NODES)
+    for box in CANVAS_BOXES:
+        assert box in DIAGNOSIS_PROMPT

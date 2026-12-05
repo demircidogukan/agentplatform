@@ -169,7 +169,7 @@ Explicitly **not** proposed: rewrites, TypeScript migration, new frameworks, a f
   - C: export and import exercised on a data copy (`AGENT_STUDIO_DATA`): the exported file has the project's 8 boxes and 9 connections and no key; importing it creates an identical project. Real data untouched.
   - D: uvicorn and Vite bind to localhost by default and CORS allows only localhost origins; nothing to change while local. Written into `AGENTS.md`.
   - Step 7: root `AGENTS.md` (run/check commands, rules, add-a-box checklist), `frontend/README.md` refreshed.
-  - Found, not changed: `DIAGNOSIS_PROMPT` in `app/testing.py` lists old box names (`message`, `end`; no `replies`, `response`). It is model-facing text, so it waits for a decision.
+  - `DIAGNOSIS_PROMPT` in `app/testing.py` listed old box names (`message`, `end`; no `replies`, `response`); fixed on approval, with a test (failing on the old text) that every box type is named.
 
 ## 4. Decisions
 
