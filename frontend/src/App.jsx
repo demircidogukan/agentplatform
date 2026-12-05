@@ -25,6 +25,7 @@ import { EMPTY, canvasOf, dropDeadRouteEdges, toSaved, withLayout } from './stud
 import NewProjectModal from './studio/NewProjectModal.jsx'
 import { useCanvasEditing } from './studio/useCanvasEditing.js'
 import { useCanvasView } from './studio/useCanvasView.js'
+import { useHistory } from './studio/useHistory.js'
 import { exportProject, importProject } from './studio/files.js'
 
 const VIEWS = [
@@ -98,8 +99,30 @@ function Studio() {
 
   const canvas = project ? canvasOf(project, level) : EMPTY
   const interactive = project?.interactive !== false
+  const history = useHistory(project, setProject, setDirty)
+  const markDirty = history.markDirty
   const { edit, onNodesChange, onEdgesChange, isValidConnection, onConnect, onDrop, updateNode, setEdgeKind } =
-    useCanvasEditing({ canvas, level, selected, setSelected, setProject, setDirty, interactive, flow })
+    useCanvasEditing({ canvas, level, selected, setSelected, setProject, setDirty: markDirty, interactive, flow })
+
+  // Ctrl+Z undoes, Ctrl+Shift+Z / Ctrl+Y redoes. Inside a text field the browser's own undo runs.
+  useEffect(() => {
+    if (!project || onList || view !== 'flow' || modal) return
+    const onKey = (e) => {
+      if (!(e.ctrlKey || e.metaKey) || e.altKey) return
+      const key = e.key.toLowerCase()
+      if (key !== 'z' && key !== 'y') return
+      if (e.target.closest?.('input, textarea, select, [contenteditable="true"]')) return
+      e.preventDefault()
+      const f = key === 'y' || e.shiftKey ? history.redo() : history.undo()
+      if (!f) return
+      // The open agent or the selected box may be gone in the flow we stepped to.
+      const lv = level && f.nodes.some((n) => n.id === level) ? level : null
+      if (lv !== level) setLevel(null)
+      if (selected && !canvasOf({ flow: f }, lv).nodes.some((n) => n.id === selected)) setSelected(null)
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [project, onList, view, modal, history, level, selected])
 
   const openCanvas = useCallback((id) => { setLevel(id); setSelected(null); setFitPending(true) }, [])
   const listMode = !!level
@@ -158,7 +181,7 @@ function Studio() {
   // The state panel edits the State box's variables.
   const setVariables = useCallback((vars) => {
     setProject((p) => ({ ...p, flow: { ...p.flow, nodes: p.flow.nodes.map((n) => (n.type === 'state' ? { ...n, data: { ...n.data, variables: vars } } : n)) } }))
-    setDirty(true)
+    markDirty(true)
   }, [])
   const kbById = useMemo(() => Object.fromEntries(kbs.map((k) => [k.id, k])), [kbs])
   const agentTurn = level ? turn?.agents?.[level] : null
@@ -257,6 +280,8 @@ function Studio() {
         >
           <Background gap={18} />
           <Controls>
+            <ControlButton onClick={history.undo} disabled={!history.canUndo} title="Undo (Ctrl+Z)">↶</ControlButton>
+            <ControlButton onClick={history.redo} disabled={!history.canRedo} title="Redo (Ctrl+Y)">↷</ControlButton>
             <ControlButton onClick={autoLayout} title="Arrange top to bottom">
               <svg viewBox="0 0 24 24" style={{ fill: 'none', maxWidth: 14, maxHeight: 14 }} stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
                 <rect x="9" y="2" width="6" height="5" rx="1" /><rect x="2" y="17" width="6" height="5" rx="1" /><rect x="16" y="17" width="6" height="5" rx="1" />
