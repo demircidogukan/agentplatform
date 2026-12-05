@@ -1,0 +1,92 @@
+# Agent Studio backend (LangGraph)
+
+FastAPI + LangGraph. A project is a flow drawn on the canvas; the compiler turns it into
+a LangGraph `StateGraph`. Agent boxes run `create_agent` with the **instruction engine**
+middleware (the former Parlant pipeline, renamed).
+
+## Setup
+
+```powershell
+uv venv .venv --python 3.13
+uv pip install --python .venv -r requirements.txt
+.venv\Scripts\python -m uvicorn app.main:app --port 8000
+```
+
+`OPENROUTER_API_KEY` is read from the environment, `backend/.env` or the repo-level `env` file.
+Example run without the server: `.venv\Scripts\python examples\run_example.py`.
+
+## Layout
+
+```
+instruction_engine/   per-turn instruction selection + checks (LangChain AgentMiddleware)
+app/
+  schema.py           project document: flow canvas, model profiles, typed box data
+  templating.py       Jinja (state, args, today…; normalize, digits, add_days, to_date)
+  compiler/
+    build.py          project → StateGraph (state, agent, llm, router, end)
+    agent_canvas.py   an Agent box's canvas → Instructions, Links, glossary, tools
+    tools.py          mock tools (cases checked top to bottom, state updates)
+    validate.py       issues per box, shown on the canvas
+  runtime/
+    models.py         model profiles → chat models / engine routes
+    runner.py         one conversation turn → event stream
+  storage.py          data/projects, data/secrets, data/checkpoints.db (conversations)
+```
+
+## Flow boxes (Phase 1)
+
+| type | does | goes next |
+|---|---|---|
+| `state` | entry box: declares variables + defaults | its connections |
+| `agent` | tool-using agent with its own canvas of instructions | its connections |
+| `llm` | one prompt → text or JSON fields → variables (never answers the user) | its connections |
+| `router` | rules (Jinja per route, first true wins) a decision model (Jev, or an LLM added as a decision model), or embedding similarity to example messages | the connection leaving the chosen route handle (`else` if none) |
+| `replies` | several fixed replies, one incoming dot each | the Response block only |
+| `response` | the single block where turns end (old `end` boxes are upgraded) | — |
+
+### Who answers the user
+
+A project is **interactive** or not (chosen when it is created).
+
+- Interactive: only agents and fixed replies (`replies`, the `human_input` question) talk
+  to the user. An agent connects only to the Response block, a path has at most one agent, and no
+  parallel branch may run alongside the way to an agent. Each agent has a `stream` switch; a reply
+  that is checked is never streamed.
+- Not interactive: one input, one run (no `conversation_id`). No fixed replies or questions, nothing
+  streams, and boxes may follow an agent (`write_to` saves its answer). Still one agent per path.
+
+Several connections out of one box run in parallel. Every user message runs the flow from State, and so does opening a conversation without a message.
+For a greeting on the first turn, count turns in a variable (set_state box: add 1) and route `state.turn == 1` to a fixed reply (`replies` box).
+
+## Agent canvas boxes
+
+`instruction` (when / then, importance, priority, checks), `condition` (expression in code, or AI-judged),
+`tool` (mock), `glossary`, `context_value`. Edges: instruction–tool = uses; condition→instruction = only when;
+instruction→instruction = `data.kind` of `triggers` / `requires` (default) / `blocks` / `overrides`.
+
+## Names (Parlant → here)
+
+| Parlant | instruction_engine |
+|---|---|
+| guideline / rule (condition, content) | `Instruction` (`when`, `then`) |
+| weight | `importance` (low / normal / high) |
+| effort | `reasoning_level` |
+| signals / anti_signals | `trigger_examples` / `non_trigger_examples` |
+| indexing | enrichment |
+| recall | semantic prefilter |
+| rank / Jev decision | relevance check (per instruction / batch) |
+| discovered set | active set |
+| entailment / dependency / exclusion / priority | `triggers` / `requires` / `blocks` / `overrides` |
+| preamble | progress message |
+| tool review / message review | tool-call check / reply check |
+| compaction | history summary |
+| `Term`, `ContextVariable` | `GlossaryTerm`, `ContextValue` |
+
+## API
+
+- `GET/POST /api/projects`, `GET/PUT/DELETE /api/projects/{id}` (PUT returns validation issues)
+- `POST /api/projects/{id}/validate`, `GET/PUT /api/projects/{id}/secrets` (keys are write-only)
+- `POST /api/v1/agents/{id}/chat` `{conversation_id?, message?, state?, trace_id?, stream?}`:
+  no `conversation_id` starts one (no message = the flow speaks first). `stream: true` → Server-Sent Events:
+  `start`, `node`, `token`, `message`, `tool`, `trace`, `done`, `error` (see `app/runtime/runner.py`).
+- `GET /api/v1/agents/{id}/conversations/{conversation_id}`

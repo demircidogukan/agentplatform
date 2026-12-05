@@ -1,0 +1,11 @@
+# secrets
+env
+.env
+.env.*
+
+# local data and tooling
+.venv/
+__pycache__/
+node_modules/
+dist/
+.claude/

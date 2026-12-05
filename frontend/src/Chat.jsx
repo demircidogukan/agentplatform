@@ -1,0 +1,249 @@
+import { useEffect, useRef, useState } from 'react'
+import { api, streamChat } from './api.js'
+import { parseDefault } from './logic.js'
+import StatePanel from './StatePanel.jsx'
+import TraceView, { callName, describe } from './Trace.jsx'
+
+const show = (v) => (typeof v === 'string' ? v : JSON.stringify(v))
+const short = (s, n = 160) => (s && s.length > n ? s.slice(0, n) + '…' : s)
+
+function pretty(text) {
+  try { return JSON.stringify(JSON.parse(text), null, 2) } catch { return text }
+}
+
+// One turn's record, handed to the canvas so it can light up the boxes that ran.
+function newTurn() {
+  return { flow: {}, routes: {}, agents: {}, trace: [], spans: [], firstWord: null, ms: null }
+}
+
+function agentOf(turn, node) {
+  turn.agents[node] ??= { selected: {}, tools: new Set(), active: [] }
+  return turn.agents[node]
+}
+
+export default function Chat({ project, variables, setVariables, titleOf, beforeSend, onTurn, onIssues, onCollapse }) {
+  const storeKey = `chat:${project.id}`
+  const interactive = project.interactive !== false  // otherwise every send is a new run
+  const [cid, setCid] = useState(null)
+  const [items, setItems] = useState([])
+  const [vars, setVars] = useState(null)        // values in the open conversation
+  const [recent, setRecent] = useState({})      // variable → when it last changed (glow)
+  const [waiting, setWaiting] = useState(null)  // "Ask the user" box waiting for the next message
+  const [busy, setBusy] = useState(false)
+  const [text, setText] = useState('')
+  const [stateOpen, setStateOpen] = useState(() => localStorage.getItem('stateOpen') !== '0')
+  const abort = useRef(null)
+  const scroller = useRef(null)
+
+  // Reopen the last conversation of this project.
+  useEffect(() => {
+    let gone = false
+    setItems([]); setVars(null); setCid(null); setRecent({}); setWaiting(null); onTurn(null)
+    const saved = interactive && localStorage.getItem(storeKey)
+    if (saved) {
+      api.conversation(project.id, saved).then((c) => {
+        if (gone) return
+        setCid(saved); setVars(c.vars); setWaiting(c.waiting || null)
+        setItems(c.messages.map((m) => ({ kind: m.role === 'user' ? 'user' : m.kind === 'progress' ? 'progress' : 'assistant', text: m.text, node: m.node })))
+      }).catch((e) => { if (e.status === 404) localStorage.removeItem(storeKey) })
+    }
+    return () => { gone = true; abort.current?.abort() }
+  }, [project.id])  // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => { scroller.current?.scrollTo({ top: scroller.current.scrollHeight }) }, [items])
+
+  function reset() {
+    abort.current?.abort()
+    localStorage.removeItem(storeKey)
+    setCid(null); setItems([]); setVars(null); setRecent({}); setWaiting(null); onTurn(null)
+  }
+
+  async function send(message) {
+    if (busy) return
+    try { await beforeSend() } catch (e) { setItems((xs) => [...xs, { kind: 'error', text: e.message }]); return }
+    if (!interactive) { setItems([]); setVars(null) }
+    const turn = newTurn()
+    const started = performance.now()
+    setBusy(true); setText(''); setWaiting(null)
+    if (message) setItems((xs) => [...xs, { kind: 'user', text: message }])
+    const ctl = new AbortController()
+    abort.current = ctl
+    const patch = (fn) => setItems((xs) => fn([...xs]))
+
+    // Each step's end is when its event arrived; its start is that minus its duration.
+    const at = () => performance.now() - started
+    const span = (x) => { turn.spans.push({ ...x, end: at() }) }
+    const calls = {}
+    const onEvent = (ev) => {
+      switch (ev.type) {
+        case 'start':
+          setCid(ev.conversation_id); if (interactive) localStorage.setItem(storeKey, ev.conversation_id)
+          break
+        case 'node': {
+          const f = (turn.flow[ev.node] ??= { order: Object.keys(turn.flow).length })
+          Object.assign(f, { status: ev.status, ms: ev.ms ?? f.ms, error: ev.error })
+          if (ev.status !== 'start') span({ kind: 'box', node: ev.node, order: f.order, name: titleOf(ev.node) + (ev.status === 'waiting' ? ' · waits for the user' : ev.status === 'error' ? ' · failed' : ''),
+            ms: ev.ms, failed: ev.status === 'error', rows: ev.error ? [['Error', ev.error]] : [] })
+          onTurn({ ...turn, live: true })
+          break
+        }
+        case 'token':
+          if (turn.firstWord == null) turn.firstWord = at()
+          patch((xs) => {
+            const i = xs.findIndex((x) => x.draft && x.id === ev.id)
+            if (i >= 0) xs[i] = { ...xs[i], text: xs[i].text + ev.text }
+            else xs.push({ kind: 'assistant', id: ev.id, node: ev.node, text: ev.text, draft: true })
+            return xs
+          })
+          break
+        case 'message':
+          patch((xs) => {
+            let i = -1
+            for (let k = xs.length - 1; k >= 0; k--) if (xs[k].draft && xs[k].node === ev.node) { i = k; break }
+            const item = { kind: ev.kind === 'progress' ? 'progress' : 'assistant', node: ev.node, text: ev.text }
+            if (i >= 0) xs[i] = item
+            else xs.push(item)
+            return xs
+          })
+          break
+        case 'tool':
+          if (ev.phase === 'call') {
+            agentOf(turn, ev.node).tools.add(ev.name)
+            calls[ev.id] = ev.args
+            patch((xs) => [...xs, { kind: 'tool', id: ev.id, node: ev.node, name: ev.name, args: ev.args }])
+          } else {
+            span({ kind: 'tool', node: ev.node, name: ev.name, ms: ev.ms, input: calls[ev.id] ?? null, output: ev.content,
+              rows: ev.vars && Object.keys(ev.vars).length ? [['Sets', Object.entries(ev.vars).map(([k, v]) => `${k} = ${show(v)}`).join(', ')]] : [] })
+            patch((xs) => {
+              const i = xs.findIndex((x) => x.kind === 'tool' && x.id === ev.id)
+              const res = { result: ev.content, vars: ev.vars, ms: ev.ms }
+              if (i >= 0) xs[i] = { ...xs[i], ...res }
+              else xs.push({ kind: 'tool', id: ev.id, node: ev.node, name: ev.name, ...res })
+              return xs
+            })
+          }
+          onTurn({ ...turn, live: true })
+          break
+        case 'trace': {
+          turn.trace.push(ev)
+          if (ev.event === 'model_call') {
+            span({ kind: ev.route?.startsWith('embedding') ? 'embed' : 'llm', node: ev.node, name: callName(ev.route), model: ev.model, ms: ev.ms,
+              tokens: ev.input_tokens != null ? `${ev.input_tokens} in${ev.output_tokens != null ? ` · ${ev.output_tokens} out` : ''}` : '', raw: ev })
+          } else if (ev.event === 'knowledge') {
+            span({ kind: 'kb', node: ev.node, name: `Search “${ev.kb}”`, ms: ev.ms, input: ev.query, rows: [['Found', `${ev.results} result${ev.results === 1 ? '' : 's'}`]], raw: ev })
+          } else {
+            const d = describe(ev, titleOf)
+            if (d) span({ kind: 'event', node: ev.node, ...d, raw: ev })
+          }
+          if (ev.event === 'route') {
+            turn.routes[ev.node] = ev.route
+          } else if (ev.event === 'stage' && ev.stage === 'selection.resolved') {
+            const a = agentOf(turn, ev.node)
+            for (const s of ev.selected || []) a.selected[s.instruction] = s.why || s.by
+            a.active = ev.active_set || []
+          }
+          onTurn({ ...turn, live: true })
+          break
+        }
+        case 'done': {
+          turn.ms = ev.ms
+          setVars(ev.vars)
+          setWaiting(ev.waiting || null)
+          { const now = Date.now(); setRecent((r) => ({ ...r, ...Object.fromEntries(Object.keys(ev.var_changes || {}).map((k) => [k, now])) })) }
+          patch((xs) => {
+            // Drafts a later step replaced (e.g. a reply the checker sent back) disappear.
+            const final = new Set(ev.messages.filter((m) => m.role === 'assistant').map((m) => m.text))
+            xs = xs.filter((x) => !x.draft || final.has(x.text)).map((x) => (x.draft ? { ...x, draft: false } : x))
+            const shown = new Set(xs.filter((x) => x.kind === 'assistant' || x.kind === 'progress').map((x) => x.text))
+            for (const m of ev.messages) {
+              if (m.role === 'assistant' && !shown.has(m.text)) xs.push({ kind: m.kind === 'progress' ? 'progress' : 'assistant', node: m.node, text: m.text })
+            }
+            const changes = Object.entries(ev.var_changes || {})
+            if (changes.length) xs.push({ kind: 'vars', changes })
+            if (ev.waiting) xs.push({ kind: 'waiting', node: ev.waiting })
+            xs.push({ kind: 'turn', turn, ms: ev.ms })
+            return xs
+          })
+          onTurn({ ...turn })
+          break
+        }
+        case 'error':
+          patch((xs) => [...xs.filter((x) => !x.draft), { kind: 'error', text: ev.message, issues: ev.issues }])
+          if (ev.issues) onIssues(ev.issues)
+          break
+        default:
+      }
+    }
+
+    try {
+      await streamChat(project.id, { conversation_id: interactive ? cid : null, message: message || null, state: null }, onEvent, ctl.signal)
+    } catch (e) {
+      if (e.name !== 'AbortError') setItems((xs) => [...xs, { kind: 'error', text: e.message }])
+    } finally {
+      setBusy(false)
+      setItems((xs) => xs.map((x) => (x.draft ? { ...x, draft: false } : x)))
+      if (!turn.ms) turn.ms = Math.round(performance.now() - started)
+    }
+  }
+
+  const defaults = Object.fromEntries(variables.map((v) => [v.name, parseDefault(v)]))
+  const current = vars || defaults
+
+  const toggleState = (open) => { setStateOpen(open); localStorage.setItem('stateOpen', open ? '1' : '0') }
+  // Glow fades by itself: re-render once the newest change is old.
+  const [, tick] = useState(0)
+  useEffect(() => { const t = setTimeout(() => tick((n) => n + 1), 6100); return () => clearTimeout(t) }, [recent])
+
+  return <div className="chat-wrap">
+    {stateOpen ? <StatePanel values={current} recent={recent} live={!!vars} variables={variables} setVariables={setVariables} onCollapse={() => toggleState(false)} />
+      : <button className="state-strip" title="Show state" onClick={() => toggleState(true)}>State ›</button>}
+  <div className="chat">
+    <div className="chat-h">
+      <div className="chat-title"><b>{interactive ? 'Test chat' : 'Test run'}</b><small>{cid ? `conversation ${cid.slice(0, 8)}` : 'Runs the saved flow'}</small></div>
+      <div className="row">
+        <button onClick={reset} disabled={!cid && !items.length} title="Start over">↺ New</button>
+        <button className="x big" onClick={onCollapse} title="Hide chat">›</button>
+      </div>
+    </div>
+
+    <div className="msgs" ref={scroller}>
+      {items.length === 0 && !busy && <div className="chat-empty">
+        <div className="big-ico">💬</div>
+        <b>Try the flow</b>
+        <span>{interactive ? 'Type a message below, or open the conversation to let the flow speak first.' : 'Type an input below, or run without one. Every send is a new run.'} Edits are saved before each message.</span>
+        <button className="primary" onClick={() => send(null)}>{interactive ? 'Open conversation' : 'Run without input'}</button>
+      </div>}
+      {items.map((x, i) => <ChatItem key={i} x={x} titleOf={titleOf} />)}
+      {busy && <div className="typing"><span /><span /><span />working…</div>}
+    </div>
+
+    <form className="composer" onSubmit={(e) => { e.preventDefault(); if (text.trim()) send(text.trim()) }}>
+      <input value={text} onChange={(e) => setText(e.target.value)} placeholder={busy ? 'Answering…' : waiting ? `✋ Answer for ${titleOf(waiting)}` : 'Write a message'} disabled={busy} />
+      <button className="primary" disabled={busy || !text.trim()}>Send</button>
+    </form>
+  </div>
+  </div>
+}
+
+function ChatItem({ x, titleOf }) {
+  switch (x.kind) {
+    case 'user': return <div className="msg me">{x.text}</div>
+    case 'assistant': return <div className={`msg ai ${x.draft ? 'streaming' : ''}`}>{x.node && <span className="msg-node">{titleOf(x.node)}</span>}{x.text}</div>
+    case 'progress': return <div className="msg ai progress">{x.text}</div>
+    case 'tool': return <details className="toolcall">
+      <summary>
+        <span className="tc-name">🛠 {x.name}</span>
+        {Object.entries(x.args || {}).map(([k, v]) => <span key={k} className="tc-arg">{k}: {short(show(v), 40)}</span>)}
+        <span className="tc-res">{x.result === undefined ? '…' : `→ ${short(x.result, 60)}`}</span>
+      </summary>
+      {x.result !== undefined && <pre>{pretty(x.result)}</pre>}
+      {x.vars && Object.keys(x.vars).length > 0 && <div className="tiny">sets {Object.entries(x.vars).map(([k, v]) => `${k} = ${show(v)}`).join(', ')}</div>}
+    </details>
+    case 'waiting': return <div className="routechip">✋ {titleOf(x.node)} waits for your answer</div>
+    case 'vars': return <div className="statechange"><span className="sc-l">Variables</span>
+      {x.changes.map(([k, c]) => <span key={k} className="sc">{k}: {show(c.from)} → <b>{show(c.to)}</b></span>)}</div>
+    case 'turn': return <TraceView turn={x.turn} ms={x.ms} titleOf={titleOf} />
+    case 'error': return <div className="error-box">⚠ {x.text}{x.issues && <ul>{x.issues.filter((i) => i.level === 'error').slice(0, 6).map((i, k) => <li key={k}>{i.node ? `${titleOf(i.node)}: ` : ''}{i.message}</li>)}</ul>}</div>
+    default: return null
+  }
+}

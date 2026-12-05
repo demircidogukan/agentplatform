@@ -1,0 +1,354 @@
+{
+  "id": "bank-support",
+  "name": "Bank support (example)",
+  "description": "Router → card agent or general agent; one agent answers each turn.",
+  "models": [
+    {
+      "id": "fast",
+      "label": "Fast",
+      "provider": "openrouter",
+      "model": "anthropic/claude-haiku-5.5"
+    },
+    {
+      "id": "jev",
+      "label": "Jev (decisions)",
+      "kind": "decision",
+      "provider": "openrouter",
+      "model": "~typesafe/jev-latest"
+    }
+  ],
+  "default_model": "fast",
+  "flow": {
+    "nodes": [
+      {
+        "id": "state",
+        "type": "state",
+        "position": {
+          "x": 0,
+          "y": 0
+        },
+        "data": {
+          "title": "State",
+          "variables": [
+            {
+              "name": "customer_name",
+              "type": "string",
+              "default": "Deniz"
+            },
+            {
+              "name": "card_status",
+              "type": "string",
+              "default": "active"
+            },
+            {
+              "name": "topic",
+              "type": "string",
+              "default": ""
+            },
+            {
+              "name": "turn",
+              "type": "integer",
+              "default": 0
+            }
+          ]
+        }
+      },
+      {
+        "id": "count_turn",
+        "type": "set_state",
+        "position": {
+          "x": 0,
+          "y": 220
+        },
+        "data": {
+          "title": "Count turn",
+          "updates": [
+            {
+              "variable": "turn",
+              "action": "add",
+              "input": 1
+            }
+          ]
+        }
+      },
+      {
+        "id": "opening",
+        "type": "router",
+        "position": {
+          "x": 0,
+          "y": 410
+        },
+        "data": {
+          "title": "First turn?",
+          "mode": "rules",
+          "write_to": "",
+          "routes": [
+            {
+              "id": "opened",
+              "label": "First turn",
+              "description": "",
+              "expression": "state.turn == 1",
+              "conditions": [
+                {
+                  "left": "state.turn",
+                  "op": "eq",
+                  "value": "1"
+                }
+              ],
+              "match": "all"
+            }
+          ]
+        }
+      },
+      {
+        "id": "greeting",
+        "type": "replies",
+        "position": {
+          "x": -420,
+          "y": 600
+        },
+        "data": {
+          "title": "Greeting",
+          "replies": [
+            {
+              "id": "reply_1",
+              "label": "Greeting",
+              "text": "Merhaba {{ state.customer_name }}, size nasıl yardımcı olabilirim?"
+            }
+          ]
+        }
+      },
+      {
+        "id": "classify",
+        "type": "router",
+        "position": {
+          "x": 0,
+          "y": 600
+        },
+        "data": {
+          "title": "What is it about?",
+          "mode": "llm",
+          "write_to": "topic",
+          "routes": [
+            {
+              "id": "cards",
+              "label": "Cards",
+              "description": "lost, stolen or blocked cards, card status, card limits"
+            },
+            {
+              "id": "other",
+              "label": "Other",
+              "description": "anything else"
+            }
+          ],
+          "model": "jev"
+        }
+      },
+      {
+        "id": "card_agent",
+        "type": "agent",
+        "position": {
+          "x": -200,
+          "y": 750
+        },
+        "data": {
+          "title": "Card agent",
+          "name": "Mavi",
+          "description": "You are Mavi Bank's card assistant. The customer's name is {{ state.customer_name }}.",
+          "reasoning_level": "medium",
+          "canvas": {
+            "nodes": [
+              {
+                "id": "i_lost",
+                "type": "instruction",
+                "data": {
+                  "title": "Lost card",
+                  "when": "the customer says a card was lost or stolen",
+                  "then": "Ask which card (show the last 4 digits from list_cards), confirm, then block it with block_card.",
+                  "importance": "high"
+                }
+              },
+              {
+                "id": "i_blocked",
+                "type": "instruction",
+                "data": {
+                  "title": "Already blocked",
+                  "then": "Tell the customer the card is already blocked and a replacement is on its way. Do not block it again."
+                }
+              },
+              {
+                "id": "c_blocked",
+                "type": "condition",
+                "data": {
+                  "title": "Card is blocked",
+                  "mode": "expression",
+                  "expression": "state.card_status == 'blocked'"
+                }
+              },
+              {
+                "id": "t_list",
+                "type": "tool",
+                "data": {
+                  "name": "list_cards",
+                  "description": "List the customer's cards with last 4 digits and status.",
+                  "parameters": [],
+                  "cases": [
+                    {
+                      "label": "Default",
+                      "output": "[{\"card_id\": \"c-1\", \"last4\": \"4417\", \"status\": \"{{ state.card_status }}\"}]"
+                    }
+                  ]
+                }
+              },
+              {
+                "id": "t_block",
+                "type": "tool",
+                "data": {
+                  "name": "block_card",
+                  "description": "Permanently block a card.",
+                  "consequential": false,
+                  "parameters": [
+                    {
+                      "name": "card_id",
+                      "type": "string",
+                      "description": "Card id from list_cards"
+                    }
+                  ],
+                  "cases": [
+                    {
+                      "label": "Blocked",
+                      "set_state": [
+                        {
+                          "variable": "card_status",
+                          "action": "set",
+                          "input": "blocked"
+                        }
+                      ],
+                      "output": "{\"card_id\": \"{{ args.card_id }}\", \"status\": \"blocked\"}"
+                    }
+                  ]
+                }
+              },
+              {
+                "id": "g",
+                "type": "glossary",
+                "data": {
+                  "terms": [
+                    {
+                      "name": "FAST",
+                      "description": "Instant 24/7 transfer system",
+                      "synonyms": "fast transfer"
+                    }
+                  ]
+                }
+              }
+            ],
+            "edges": [
+              {
+                "id": "e1",
+                "source": "i_lost",
+                "target": "t_list"
+              },
+              {
+                "id": "e2",
+                "source": "i_lost",
+                "target": "t_block"
+              },
+              {
+                "id": "e3",
+                "source": "c_blocked",
+                "target": "i_blocked"
+              }
+            ]
+          }
+        }
+      },
+      {
+        "id": "general",
+        "type": "agent",
+        "position": {
+          "x": 200,
+          "y": 750
+        },
+        "data": {
+          "title": "General agent",
+          "name": "Mavi",
+          "description": "You are Mavi Bank's assistant. Answer in one or two sentences, in the user's language.",
+          "canvas": {
+            "nodes": [],
+            "edges": []
+          }
+        }
+      },
+      {
+        "id": "response",
+        "type": "response",
+        "position": {
+          "x": 0,
+          "y": 900
+        },
+        "data": {
+          "title": "Response"
+        }
+      }
+    ],
+    "edges": [
+      {
+        "id": "f1",
+        "source": "state",
+        "target": "count_turn"
+      },
+      {
+        "id": "f10",
+        "source": "count_turn",
+        "target": "opening"
+      },
+      {
+        "id": "f7",
+        "source": "opening",
+        "target": "greeting",
+        "sourceHandle": "opened",
+        "targetHandle": "reply_1"
+      },
+      {
+        "id": "f8",
+        "source": "opening",
+        "target": "classify",
+        "sourceHandle": "else"
+      },
+      {
+        "id": "f9",
+        "source": "greeting",
+        "target": "response"
+      },
+      {
+        "id": "f2",
+        "source": "classify",
+        "sourceHandle": "cards",
+        "target": "card_agent"
+      },
+      {
+        "id": "f3",
+        "source": "classify",
+        "sourceHandle": "other",
+        "target": "general"
+      },
+      {
+        "id": "f4",
+        "source": "classify",
+        "sourceHandle": "else",
+        "target": "general"
+      },
+      {
+        "id": "f5",
+        "source": "card_agent",
+        "target": "response"
+      },
+      {
+        "id": "f6",
+        "source": "general",
+        "target": "response"
+      }
+    ]
+  }
+}
