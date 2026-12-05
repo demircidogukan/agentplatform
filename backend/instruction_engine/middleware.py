@@ -25,7 +25,7 @@ from typing_extensions import NotRequired
 
 from . import events
 from .config import ModelRoutes, Settings
-from .definitions import ContextValue, GlossaryTerm, Instruction, Link
+from .definitions import ContextValue, GlossaryTerm, Instruction, Link, TextRenderer, filled_with
 from .llm_client import LLMClient
 from .prefilter import GlossarySelector, SemanticPrefilter
 from .prompts import PROGRESS_NOTES, render_conversation, step_instructions, system_instructions, text_of
@@ -87,6 +87,7 @@ class InstructionMiddleware(AgentMiddleware[InstructionState]):
         llm: LLMClient | None = None,
         api_key: str | None = None,
         enrichment_cache_path: str | None = None,
+        text_renderer: TextRenderer | None = None,
         name: str | None = None,
     ) -> None:
         super().__init__()
@@ -101,6 +102,8 @@ class InstructionMiddleware(AgentMiddleware[InstructionState]):
         self.agent_name = agent_name
         self.agent_description = agent_description
         self.enrichment_cache_path = enrichment_cache_path
+        # Renders instruction texts (title / when / then) with the turn's variables.
+        self.text_renderer = text_renderer
         self.prefilter = SemanticPrefilter(self.llm, self.settings)
         self.glossary = GlossarySelector(self.llm, self.settings, self.terms)
         static_description = agent_description if isinstance(agent_description, str) else ""
@@ -146,7 +149,8 @@ class InstructionMiddleware(AgentMiddleware[InstructionState]):
 
         started = time.perf_counter()
         try:
-            ctx.context_values, _ = await asyncio.gather(self._load_values(ctx), self.selector.fill(ctx))
+            with filled_with(self.text_renderer, ctx.vars):
+                ctx.context_values, _ = await asyncio.gather(self._load_values(ctx), self.selector.fill(ctx))
         except Exception as exc:  # fail open: answer with the general principles only
             events.emit("warning", where="selection", error=repr(exc))
         events.stage("prepared", ms=round((time.perf_counter() - started) * 1000))
@@ -186,7 +190,8 @@ class InstructionMiddleware(AgentMiddleware[InstructionState]):
             )
         if ctx.steps > 0 and (set(ctx.executed_tools) - ctx.rechecked_after or ctx.tool_returned_instructions):
             try:
-                await self.selector.update(ctx)
+                with filled_with(self.text_renderer, ctx.vars):
+                    await self.selector.update(ctx)
             except Exception as exc:
                 events.emit("warning", where="recheck", error=repr(exc))
         return None
@@ -207,7 +212,8 @@ class InstructionMiddleware(AgentMiddleware[InstructionState]):
         self.selector.select_tools(ctx, list(tools_by_name))
 
         ctx.steps += 1
-        req, decision = self._build_request(request, ctx, tools_by_name)
+        with filled_with(self.text_renderer, ctx.vars):
+            req, decision = self._build_request(request, ctx, tools_by_name)
         started = time.perf_counter()
         response = await handler(req)
         ai = next((m for m in reversed(response.result) if isinstance(m, AIMessage)), None)

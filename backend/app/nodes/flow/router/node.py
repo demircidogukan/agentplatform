@@ -15,7 +15,7 @@ from instruction_engine import events, text_of
 from ....compiler.state import FlowState
 from ....runtime.models import EMBEDDING
 from ....schema import Loose, Node
-from ....templating import base_context, check_syntax, evaluate
+from ....templating import base_context, check_syntax, evaluate, render_vars
 from ...base import FlowNode, GraphPart, model_name, output
 
 
@@ -23,7 +23,7 @@ class RouteRow(Loose):
     id: str
     label: str = ""
     expression: str = ""  # Jinja boolean (rules mode); the UI compiles condition rows into it
-    description: str = ""  # what this route means (llm mode)
+    description: str = ""  # what this route means (llm mode; Jinja over the variables)
     examples: list[str] = Field(default_factory=list)  # similarity mode: example user messages
 
 
@@ -64,8 +64,17 @@ class RouterNode(FlowNode):
             )
             classifier = model.with_structured_output(schema, method="function_calling")
 
+        def described(r: RouteRow, variables: dict) -> str:
+            try:
+                text = render_vars(r.description, variables)
+            except Exception as exc:
+                events.emit("warning", node=node.id, where="router", route=r.id, error=str(exc))
+                text = r.description
+            return f"{r.label}. {text}".strip()
+
         async def run(state: FlowState, config: RunnableConfig) -> Command:
             chosen, why = "else", ""
+            variables = state.get("vars") or {}
             transcript = "\n".join(
                 f"{'user' if isinstance(m, HumanMessage) else 'agent'}: {text_of(m)}"
                 for m in [m for m in state.get("messages") or []
@@ -88,7 +97,7 @@ class RouterNode(FlowNode):
                 answers = await decider.decide(
                     {"role": "Choose where this conversation goes next.", "conversation": transcript},
                     {r.id: {"type": "noul", "instructions": {
-                        "route": f"{r.label}. {r.description}".strip(),
+                        "route": described(r, variables),
                         "question": "Does the `route` fit where the conversation should go next?"}}
                      for r in data.routes},
                     route_name="router")
@@ -97,7 +106,7 @@ class RouterNode(FlowNode):
                 if best and scores[best] >= 0.5:
                     chosen = best
             elif classifier is not None:
-                options = "\n".join(f"- {r.id}: {r.label}. {r.description}".strip() for r in data.routes)
+                options = "\n".join(f"- {r.id}: {described(r, variables)}" for r in data.routes)
                 prompt = (
                     "Choose where this conversation goes next.\n\n"
                     f"Routes:\n{options}\n- else: none of the above fits\n\n"
@@ -142,6 +151,8 @@ class RouterNode(FlowNode):
                 v.err(f"Route '{r.label or r.id}': {msg}", node_id)
             if data.mode == "llm" and not (r.description or r.label):
                 v.warn(f"Route '{r.id}' needs a description for the AI to choose it", node_id)
+            if data.mode == "llm" and (msg := check_syntax(r.description)):
+                v.err(f"Route '{r.label or r.id}': {msg}", node_id)
             if data.mode == "similarity" and not any(s.strip() for s in r.examples):
                 v.warn(f"Route '{r.label or r.id}' has no example messages, so it is never chosen", node_id)
         handles = set(ids) | {"else"}

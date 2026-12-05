@@ -13,7 +13,7 @@ from instruction_engine import InstructionMiddleware, ReasoningLevel, Settings, 
 from ....compiler.state import FlowState
 from ....runtime.models import DECISIONS_API_ROLES, ENGINE_ROLES, ROLE_KINDS
 from ....schema import OUTPUTS, Canvas, EngineModels, Loose, Node
-from ....templating import base_context, check_syntax, render
+from ....templating import base_context, check_syntax, render, render_vars
 from ...base import CONTINUE_NOTE, OPENING_NOTE, TASK_NOTE, FlowNode, GraphPart, output
 from .canvas import build_behavior, check_canvas
 from .prompt import UserPromptMiddleware
@@ -65,13 +65,14 @@ class AgentNode(FlowNode):
             ),
             llm=engine_llm,
             enrichment_cache_path=str(b.runtime_dir / "enrichment.json"),
+            text_renderer=render_vars,
         )
         # Every tool is given to the agent; the gate (outermost) decides which ones the model
         # is offered at each call, then the engine chooses among those.
         stack: list[Any] = [middleware]
         if behavior.tool_gates:
             stack.insert(0, ToolGateMiddleware(behavior.tool_gates, engine_llm, settings=middleware.settings,
-                                               agent_description=data.name or "Assistant"))
+                                               agent_description=data.name or "Assistant", text_renderer=render_vars))
         stack.append(UserPromptMiddleware())  # innermost: the engine still reads the real message
         agent = create_agent(model, tools=behavior.tools, middleware=stack, name=node.id)
 

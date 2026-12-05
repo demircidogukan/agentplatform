@@ -1,5 +1,5 @@
 import { fieldCatalog, uid } from '../../../logic.js'
-import { Conditions, Examples, Field, Threshold } from '../../../editors/widgets.jsx'
+import { Conditions, Examples, Field, JText, Threshold } from '../../../editors/widgets.jsx'
 
 // When the model is offered the tool: Always, a check of its own (the same modes as a
 // Condition box), or In sections: while one of the sections connected to it is in the
@@ -22,7 +22,7 @@ export default function Offered({ d, set, ctx, id }) {
     ? <SectionPicker links={{ ...links, unlink: (s) => { if ((g.mode || 'always') === 'always') setGate({ mode: 'section' }); links.unlink(s) } }} />
     : mode === 'ai'
     ? <Field label="Offered while" hint="Checked by the AI once per turn, e.g. “the user asks for a refund”.">
-      <textarea rows={2} value={g.condition || ''} onChange={(e) => setGate({ condition: e.target.value })} />
+      <JText rows={2} value={g.condition || ''} onChange={(condition) => setGate({ condition })} variables={ctx.readable} />
     </Field>
     : mode === 'similarity'
     ? <>

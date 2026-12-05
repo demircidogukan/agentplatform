@@ -7,6 +7,7 @@ from pydantic import Field
 from instruction_engine import Importance, Instruction
 
 from ....schema import Loose, Node
+from ....templating import check_syntax
 from ...base import CanvasBox
 
 _IMPORTANCE = {"low": Importance.LOW, "normal": Importance.NORMAL, "high": Importance.HIGH}
@@ -40,6 +41,10 @@ class InstructionBox(CanvasBox):
     def validate(self, c, box: Node, data: InstructionData) -> None:
         if not (box.data.get("when") or box.data.get("then")):
             c.warn("Empty instruction: it is ignored", box.id)
+        # title / when / then are Jinja, rendered each turn with the variables.
+        for label, text in (("Title", data.title), ("When", data.when), ("Then", data.then)):
+            if (msg := check_syntax(text)):
+                c.err(f"{label}: {msg}", box.id)
 
 
 NODE = InstructionBox()

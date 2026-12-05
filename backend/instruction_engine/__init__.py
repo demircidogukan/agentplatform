@@ -2,7 +2,7 @@
 business instructions apply, which tools to offer. See README.md in this folder for the pipeline."""
 
 from .config import OPENROUTER_URL, Importance, ModelRoutes, ReasoningLevel, Route, Settings
-from .definitions import ContextValue, GlossaryTerm, Instruction, Link, Similarity
+from .definitions import ContextValue, GlossaryTerm, Instruction, Link, Similarity, TextRenderer
 from .llm_client import LLMClient, build_chat_model
 from .middleware import InstructionMiddleware, InstructionState, merge_dicts
 from .prompts import text_of
@@ -18,6 +18,7 @@ __all__ = [
     "ContextValue",
     "Link",
     "Similarity",
+    "TextRenderer",
     "LLMClient",
     "build_chat_model",
     "OPENROUTER_URL",

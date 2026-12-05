@@ -76,6 +76,13 @@ Instructions in `InstructionSelector.instructions` are shared by every
 conversation of the agent. Never add per-conversation data there; keep it on
 `TurnContext` or in `instruction_session`.
 
+An instruction's `title`, `when` and `then` (and an ai `ToolGate`'s `condition`) may
+be templates over `vars`. Pass `text_renderer=(text, vars) -> str` to the middleware
+(the studio passes Jinja, `app.templating.render_vars`): around selection and prompt
+building, `Instruction.render()` / `one_line()` then show the text filled with this
+turn's variables. Outside a turn (enrichment, prefilter training, cache keys) they
+show the template as written, so those stay the same from turn to turn.
+
 ## Failure policy
 
 Selection, re-checks, tool scoring, summaries and progress messages *fail open*.

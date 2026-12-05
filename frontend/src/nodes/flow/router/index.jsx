@@ -1,6 +1,6 @@
 import { Handle, Position } from '@xyflow/react'
 import { describeRows, fieldCatalog, uid } from '../../../logic.js'
-import { Conditions, Examples, Field, ModelSelect, Threshold } from '../../../editors/widgets.jsx'
+import { Conditions, Examples, Field, JText, ModelSelect, Threshold } from '../../../editors/widgets.jsx'
 import { Line, Shell, clip, columns } from '../../shared.jsx'
 
 const def = {
@@ -51,7 +51,7 @@ function Editor({ d, set, ctx }) {
       </div>
       <div className="case-b">
         {d.mode === 'llm'
-          ? <textarea rows={2} placeholder="When to choose it, e.g. lost or stolen cards, card limits" value={r.description || ''} onChange={(e) => setRoute(i, { description: e.target.value })} />
+          ? <JText rows={2} placeholder="When to choose it, e.g. lost or stolen cards, card limits" value={r.description || ''} onChange={(description) => setRoute(i, { description })} variables={ctx.readable} hint={false} />
           : d.mode === 'similarity'
           ? <Examples value={r.examples} onChange={(examples) => setRoute(i, { examples })} />
           : <Conditions data={r} onChange={(patch) => setRoute(i, patch)} fields={fields} emptyText="No checks: always true" />}

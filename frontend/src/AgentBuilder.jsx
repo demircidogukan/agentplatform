@@ -80,9 +80,9 @@ function WhenEditor({ n, a }) {
     </div>
     {mode === 'always' && <div className="tiny">This part is always in the prompt{a.parentOf(n.id) ? ', as long as the section above it is' : ''}.</div>}
     {mode === 'ai' && <>
-      <input autoFocus value={(aiOnCond ? aiCond.data.condition : n.data.when) || ''} placeholder="the user says their card is lost"
-        onChange={(e) => (aiOnCond ? setData(aiCond.id, { condition: e.target.value }) : setData(n.id, { when: e.target.value }))} />
-      <div className="tiny">Describe the moment in words. Each message, the AI checks whether it fits.</div>
+      <JText single value={(aiOnCond ? aiCond.data.condition : n.data.when) || ''} placeholder="the user says their card is lost" variables={variables} hint={false}
+        onChange={(v) => (aiOnCond ? setData(aiCond.id, { condition: v }) : setData(n.id, { when: v }))} />
+      <div className="tiny">Describe the moment in words; type <code>{'{{'}</code> to use a variable. Each message, the AI checks whether it fits.</div>
     </>}
     {mode === 'vars' && varCond && <>
       <Conditions data={{ ...varCond.data, raw: varCond.data.raw ?? (!!varCond.data.expression?.trim() && !varCond.data.conditions?.length) }} onChange={(p) => setData(varCond.id, p)} fields={fieldCatalog(variables)} emptyText="Add a check, e.g. card_status is blocked" />

@@ -2,12 +2,46 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
-from typing import Any, Callable, Literal
+from typing import Any, Callable, Iterator, Literal
 
 from .config import Importance, ReasoningLevel
 
 ALWAYS_PREFIX = "[always]"
+
+# An instruction's title / when / then may be a template over the conversation's
+# variables (the host picks the language: TextRenderer gets the text and the variables).
+# The middleware binds the turn's variables around its work, so `render()` and
+# `one_line()` show the current text; outside that (enrichment, prefilter training,
+# caches) they show the template as written, which stays the same from turn to turn.
+TextRenderer = Callable[[str, dict[str, Any]], str]
+_FILL: ContextVar[Callable[[str], str] | None] = ContextVar("instruction_text", default=None)
+
+
+@contextmanager
+def filled_with(renderer: TextRenderer | None, variables: dict[str, Any]) -> Iterator[None]:
+    """Within the block, instruction texts are rendered with these variables."""
+    if renderer is None:
+        yield
+        return
+    token = _FILL.set(lambda text: renderer(text, variables))
+    try:
+        yield
+    finally:
+        _FILL.reset(token)
+
+
+def fill(text: str | None) -> str | None:
+    """The text as the current turn sees it (a broken template stays as written)."""
+    fn = _FILL.get()
+    if fn is None or not text:
+        return text
+    try:
+        return fn(text)
+    except Exception:
+        return text
 
 
 @dataclass(frozen=True)
@@ -60,18 +94,20 @@ class Instruction:
         return hash(self.id)
 
     def render(self) -> str:
+        title, when, then = fill(self.title), fill(self.when), fill(self.then)
         parts = []
-        if self.title:
-            parts.append(f"# {self.title}")
-        if self.when:
-            parts.append(f"When: {self.when}")
-        if self.then:
-            parts.append(self.then)
+        if title:
+            parts.append(f"# {title}")
+        if when:
+            parts.append(f"When: {when}")
+        if then:
+            parts.append(then)
         return "\n\n".join(parts)
 
     def one_line(self) -> str:
-        cond = f"WHEN {self.when} " if self.when else ""
-        act = f"THEN {self.then}" if self.then else ""
+        when, then = fill(self.when), fill(self.then)
+        cond = f"WHEN {when} " if when else ""
+        act = f"THEN {then}" if then else ""
         return f"{cond}{act}".strip()
 
 

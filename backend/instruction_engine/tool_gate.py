@@ -32,7 +32,7 @@ from typing_extensions import NotRequired
 
 from . import events
 from .config import Settings
-from .definitions import Instruction, Similarity
+from .definitions import Instruction, Similarity, TextRenderer, filled_with
 from .llm_client import LLMClient
 from .prompts import decision_question, decision_state, relevance_prompt, render_conversation, text_of
 from .selection import RelevanceSchema
@@ -67,12 +67,13 @@ class ToolGateMiddleware(AgentMiddleware[ToolGateState]):
     state_schema = ToolGateState
 
     def __init__(self, gates: Sequence[ToolGate], llm: LLMClient, *, settings: Settings | None = None,
-                 agent_description: str = "") -> None:
+                 agent_description: str = "", text_renderer: TextRenderer | None = None) -> None:
         super().__init__()
         self.gates = {g.tool: g for g in gates if g.mode != "always"}
         self.llm = llm
         self.settings = settings or Settings()
         self.agent_description = agent_description
+        self.text_renderer = text_renderer  # renders an ai gate's condition with the variables
 
     # ── once per turn: ai + similarity ───────────────────────────────────────
     async def abefore_agent(self, state: ToolGateState, runtime: Any) -> dict[str, Any] | None:
@@ -82,7 +83,8 @@ class ToolGateMiddleware(AgentMiddleware[ToolGateState]):
             return None
         messages = list(state["messages"])
         verdicts: dict[str, bool] = {}
-        results = await asyncio.gather(self._ai(ai, messages), self._similarity(similar, messages))
+        with filled_with(self.text_renderer, state.get("vars") or {}):
+            results = await asyncio.gather(self._ai(ai, messages), self._similarity(similar, messages))
         for part in results:
             verdicts.update(part)
         return {"tool_gate": verdicts}

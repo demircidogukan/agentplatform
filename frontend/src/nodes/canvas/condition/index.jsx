@@ -1,5 +1,5 @@
 import { describeRows, fieldCatalog } from '../../../logic.js'
-import { Conditions, Examples, Field, Threshold } from '../../../editors/widgets.jsx'
+import { Conditions, Examples, Field, JText, Threshold } from '../../../editors/widgets.jsx'
 import { Line, Shell, clip } from '../../shared.jsx'
 
 const def = {
@@ -34,7 +34,7 @@ function Editor({ d, set, ctx }) {
     </div>
     {d.mode === 'ai'
       ? <Field label="The situation" hint="Checked by the AI each turn, e.g. “the user is upset”.">
-        <textarea rows={3} value={d.condition || ''} onChange={(e) => set({ condition: e.target.value })} />
+        <JText rows={3} value={d.condition || ''} onChange={(condition) => set({ condition })} variables={ctx.readable} />
       </Field>
       : d.mode === 'similarity'
       ? <>

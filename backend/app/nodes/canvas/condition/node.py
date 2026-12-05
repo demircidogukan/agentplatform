@@ -19,7 +19,7 @@ class ConditionData(Loose):
     title: str = ""
     mode: Literal["expression", "ai", "similarity"] = "expression"
     expression: str = ""  # Jinja boolean over state (the UI compiles rows into it)
-    condition: str = ""  # ai mode: the situation in plain words
+    condition: str = ""  # ai mode: the situation in plain words (Jinja, rendered each turn)
     examples: list[str] = Field(default_factory=list)  # similarity mode: example user messages
     threshold: float = Field(0.5, ge=0, le=1)  # similarity mode
 
@@ -59,6 +59,8 @@ class ConditionBox(CanvasBox):
                 c.err("Add at least one example message", b.id)
         elif not (b.data.get("condition") or "").strip():
             c.err("Describe the situation the AI should look for", b.id)
+        elif (msg := check_syntax(b.data.get("condition") or "")):
+            c.err(msg, b.id)
         if not any(e.source == b.id or e.target == b.id for e in c.canvas.edges):
             c.warn("Condition is not connected to anything", b.id)
 

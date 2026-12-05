@@ -90,6 +90,11 @@ def render(template: str, context: dict[str, Any]) -> str:
     return ENV.from_string(template).render(**context)
 
 
+def render_vars(template: str, variables: dict[str, Any]) -> str:
+    """`render` with only the conversation variables: the instruction engine's TextRenderer."""
+    return render(template, base_context(variables))
+
+
 def evaluate(expression: str, context: dict[str, Any]) -> Any:
     expression = (expression or "").strip()
     if not expression:

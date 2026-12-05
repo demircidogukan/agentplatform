@@ -96,6 +96,8 @@ class ToolBox(CanvasBox):
             c.err(f"Offered when: {msg}", box.id)
         elif d.gate.mode == "ai" and not d.gate.condition.strip():
             c.err("Offered when: describe the situation the AI should look for", box.id)
+        elif d.gate.mode == "ai" and (msg := check_syntax(d.gate.condition)):
+            c.err(f"Offered when: {msg}", box.id)
         elif d.gate.mode == "similarity" and not any(s.strip() for s in d.gate.examples):
             c.err("Offered when: add at least one example message", box.id)
         sections = [e for e in c.canvas.edges if box.id in (e.source, e.target)
