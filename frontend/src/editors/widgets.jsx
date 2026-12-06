@@ -113,7 +113,7 @@ export const KINDS = [
   { id: 'decision', title: 'Decision model', badge: 'decision', model: '~typesafe/jev-latest',
     help: 'Decides: which instructions apply, AI routing, test grading. An LLM or a decision model such as Jev.' },
   { id: 'embedding', title: 'Embedding model', badge: 'embedding', model: 'openai/text-embedding-3-small',
-    help: 'Powers search: knowledge bases, matching instructions and glossary terms.' },
+    help: 'Powers search: knowledge bases and Similarity checks.' },
 ]
 export const kindOf = (m) => KINDS.find((k) => k.id === (m.kind || 'chat')) || KINDS[0]
 // Jev-style models answer yes/no questions only (mirrors ModelProfile.decisions_api).
@@ -321,4 +321,28 @@ export function Threshold({ value, onChange }) {
     <input type="number" min={0} max={1} step={0.05} value={value ?? 0.5}
       onChange={(e) => onChange(Math.min(1, Math.max(0, Number(e.target.value) || 0)))} />
   </Field>
+}
+
+// How long a section stays open after one of its triggers held (instruction data keep_open / keep_turns).
+export function KeepOpen({ data, onChange }) {
+  const keep = data.keep_open || 'turn'
+  return <div className="row">
+    <Field label="Stays open after a trigger">
+      <select value={keep} onChange={(e) => onChange({ keep_open: e.target.value })}>
+        <option value="turn">For that message only</option>
+        <option value="turns">For some more messages</option>
+        <option value="conversation">For the rest of the conversation</option>
+      </select>
+    </Field>
+    {keep === 'turns' && <Field label="More messages"><input type="number" min={1} value={data.keep_turns ?? 3} onChange={(e) => onChange({ keep_turns: Math.max(1, Math.round(Number(e.target.value)) || 1) })} /></Field>}
+  </div>
+}
+
+// Words of a "mention" condition, typed with commas between them.
+export function Words({ value, onChange }) {
+  const [text, setText] = useState((value || []).join(', '))
+  return <input value={text} placeholder="FAST, instant transfer" onChange={(e) => {
+    setText(e.target.value)
+    onChange(e.target.value.split(',').map((s) => s.trim()).filter(Boolean))
+  }} />
 }

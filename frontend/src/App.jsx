@@ -11,6 +11,7 @@ import { api } from './api.js'
 import { ALL_DEFS, AGENT_DEFS, FLOW_DEFS, SPEAKING, edgeTypes, nodeTypes } from './nodes/index.js'
 import NodeEditor from './editors/NodeEditor.jsx'
 import AgentBuilder from './AgentBuilder.jsx'
+import PromptPreview from './PromptPreview.jsx'
 import Chat from './Chat.jsx'
 import ModelsModal from './ModelsModal.jsx'
 import KnowledgeModal from './KnowledgeModal.jsx'
@@ -197,7 +198,7 @@ function Studio() {
     return [...seen.values()]
   }, [project, level])
   const flowNode = (id) => project?.flow.nodes.find((n) => n.id === id)
-  const editingView = viewNodes.find((n) => n.id === selected)
+  const editingView = viewNodes.find((n) => n.id === selected && ALL_DEFS[n.type]?.Editor) // sections have no panel
   // Box titles of the flow and of every agent canvas (instructions, tools…), by id.
   const titles = useMemo(() => {
     const out = {}
@@ -269,7 +270,7 @@ function Studio() {
           {level && <><span>›</span><span className="here">🤖 {flowNode(level)?.data.title || 'Agent'}</span>
             <button className="crumb-btn" onClick={backToFlow}>← Flow</button></>}
         </div>
-        {listMode ? <AgentBuilder agent={flowNode(level)} onAgent={(patch) => updateNode(level, patch)} canvas={canvas} edit={edit} onEdit={setSelected} selected={selected}
+        {listMode ? <AgentBuilder onPreview={() => setModal('preview')} agent={flowNode(level)} onAgent={(patch) => updateNode(level, patch)} canvas={canvas} edit={edit} onEdit={setSelected} selected={selected}
           agentTurn={agentTurn} kbById={kbById} kbs={kbs} catalog={toolCatalog} variables={readable} issuesOf={(id) => issues.filter((i) => i.node === level && i.agent_node === id)} /> : <ReactFlow
           key={level || 'flow'}
           nodes={placedNodes} edges={viewEdges} nodeTypes={nodeTypes} edgeTypes={edgeTypes}
@@ -306,6 +307,7 @@ function Studio() {
       </aside>
     </main>}
 
+    {modal === 'preview' && project && level && <PromptPreview project={project} agentId={level} onClose={() => setModal(null)} />}
     {modal === 'new' && <NewProjectModal onCreate={createProject} onClose={() => setModal(null)} />}
     {modal === 'models' && <ModelsModal catalog={catalog} onSaved={setCatalog} onClose={() => setModal(null)} onToast={setToast} />}
     {modal === 'kbs' && project && <KnowledgeModal projectId={project.id} kbs={kbs} reload={() => reloadKbs(project.id)} models={catalog.models} onClose={() => setModal(null)} />}

@@ -12,6 +12,7 @@ from pydantic import BaseModel
 
 from .. import conversations, knowledge, storage, testing, tool_spec
 from ..compiler.validate import validate
+from ..preview import PreviewRequest, preview_prompt
 from ..runtime.runner import _starting_values
 from ..schema import Project
 from .deps import project_or_404, runtime
@@ -73,6 +74,18 @@ async def delete_project(project_id: str, request: Request) -> dict:
 def validate_project(project_id: str, body: Project | None = None) -> dict:
     project = body or project_or_404(project_id)
     return {"issues": [i.model_dump() for i in validate(project)]}
+
+
+@router.post("/api/projects/{project_id}/agents/{agent_id}/preview")
+async def preview(project_id: str, agent_id: str, body: PreviewRequest) -> dict:
+    """The prompt an Agent box would send for a message and variables; see app/preview.py."""
+    project = body.project or project_or_404(project_id)
+    if project.id != project_id:
+        raise HTTPException(400, "Project id does not match the URL")
+    try:
+        return await preview_prompt(project, agent_id, body)
+    except Exception as exc:  # no model picked, bad box settings, a broken template...
+        raise HTTPException(422, str(exc)[:600])
 
 
 @router.get("/api/projects/{project_id}/api-info")

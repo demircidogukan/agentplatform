@@ -67,6 +67,23 @@ export function describeRows(rows, match) {
   return (rows || []).filter((r) => r.left).map(describeRow).join(match === 'any' ? ' or ' : ' and ')
 }
 
+// A Jinja check in words: state.card_status == 'blocked' -> card_status is blocked
+function plain(expr) {
+  if (!expr?.trim()) return ''
+  return expr.trim().replace(/\bstate\./g, '').replace(/\s*==\s*/g, ' is ').replace(/\s*!=\s*/g, ' is not ')
+    .replace(/\s*>=\s*/g, ' is at least ').replace(/\s*<=\s*/g, ' is at most ').replace(/\s*>\s*/g, ' is more than ').replace(/\s*<\s*/g, ' is less than ')
+    .replace(/\bnot\s+(\w+)/g, '$1 is empty').replace(/['"]/g, '')
+}
+export const condText = (c) => {
+  if (c.data.mode === 'mention') return c.data.words?.length ? `mentions ${c.data.words.join(' / ')}` : ''
+  if (c.data.mode === 'ai') return c.data.condition?.trim() ? `AI thinks: ${c.data.condition.trim()}` : ''
+  if (c.data.mode === 'similarity') {
+    const first = (c.data.examples || []).find((s) => s.trim())
+    return first ? `similar to: ${first.trim()}` : ''
+  }
+  return describeRows(c.data.conditions, c.data.match) || plain(c.data.expression)
+}
+
 // What each flow box saves when it runs, readable as state.<name>
 // (mirrors the box outputs of backend/app/compiler/build.py).
 export const outputName = (id) => (/^[A-Za-z_]\w*$/.test(id) ? `nodes.${id}` : `nodes['${id}']`)

@@ -34,8 +34,7 @@ def _system_text(call: list) -> str:
 
 async def test_agent_prompt_shows_sections_with_the_variables(fake_models):
     p = simple_agent_project("tpl-agent", variables=[{"name": "tier", "type": "string", "default": "gold"}], canvas={
-        "nodes": [node("i1", "instruction", title="Perks", then="The customer is {{ state.tier }}: offer {{ state.tier }} perks.",
-                       importance="low")],
+        "nodes": [node("i1", "instruction", title="Perks", then="The customer is {{ state.tier }}: offer {{ state.tier }} perks.")],
         "edges": []})
     p = storage.save_project(p)
     _, done = await run_turn(Runtime(InMemorySaver()), p, message="hi")

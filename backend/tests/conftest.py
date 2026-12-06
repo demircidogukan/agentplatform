@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 import sys
 import tempfile
 from pathlib import Path
@@ -69,6 +70,8 @@ class FakeLLMClient(LLMClient):
     embeddings are deterministic hashes, schema answers are filled with defaults."""
 
     async def schematic(self, route_name: str, route: Any, schema: Any, prompt: str, system: str | None = None) -> Any:
+        if schema.__name__ == "RelevanceAnswers":  # one score per instruction listed as [[id]]
+            return schema(answers=[{"id": i, "s": 5} for i in re.findall(r"^\[\[(.+)\]\]$", prompt, re.M)])
         return schema(**{name: _default(f.annotation) for name, f in schema.model_fields.items()})
 
     async def embed(self, texts: list[str], route_name: str = "embedding") -> list[list[float]]:
@@ -103,7 +106,7 @@ def fake_models(monkeypatch: pytest.MonkeyPatch, chat: ScriptedChatModel) -> Scr
 # ── project builders ──────────────────────────────────────────────────────────
 
 # An agent needs a model for every engine role ("m" and "e" are the test profiles).
-ENGINE_MODELS = {"relevance": "m", "summarizer": "m", "enrichment": "m", "progress": "m", "embedding": "e"}
+ENGINE_MODELS = {"relevance": "m", "summarizer": "m", "progress": "m", "embedding": "e"}
 
 
 def node(id: str, type: str, **data: Any) -> dict:

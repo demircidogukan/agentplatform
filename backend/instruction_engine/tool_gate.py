@@ -34,8 +34,8 @@ from . import events
 from .config import Settings
 from .definitions import Instruction, Similarity, TextRenderer, filled_with
 from .llm_client import LLMClient
-from .prompts import decision_question, decision_state, relevance_prompt, render_conversation, text_of
-from .selection import RelevanceSchema
+from .prompts import decision_question, decision_state, render_conversation, text_of
+from .selection import score_relevance
 
 GateMode = Literal["always", "predicate", "ai", "similarity"]
 
@@ -109,13 +109,10 @@ class ToolGateMiddleware(AgentMiddleware[ToolGateState]):
                     out[name] = p >= self.settings.batch_probability_threshold
                     why[name] = f"{p:.0%}"
             else:
-                async def one(name: str, ins: Instruction) -> None:
-                    res = await self.llm.schematic("tool_gate", self.llm.routes.relevance, RelevanceSchema,
-                                                   relevance_prompt(conversation, ins, with_tldr=False))
-                    out[name] = res.s >= self.settings.relevance_score_threshold
-                    why[name] = f"{res.s}/5"
-
-                await asyncio.gather(*(one(n, i) for n, i in asks.items()))
+                scores = await score_relevance(self.llm, "tool_gate", conversation, {n: i.render() for n, i in asks.items()})
+                for name, s in scores.items():
+                    out[name] = s >= self.settings.relevance_score_threshold
+                    why[name] = f"{s}/5"
         except Exception as exc:  # closed on failure: gated tools are the sensitive ones
             events.emit("warning", where="tool_gate", error=repr(exc))
             return {g.tool: False for g in gates}

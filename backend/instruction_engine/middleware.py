@@ -1,36 +1,33 @@
 """InstructionMiddleware: per-turn instruction selection around a LangChain agent.
 
-    abefore_agent    acknowledged → Thinking → select instructions (predicate / semantic /
-                     LLM check + links) + glossary
-    abefore_model    after a tool step: re-check tool-gated instructions, fold in
+    abefore_agent    acknowledged → Thinking → select instructions (code checks, AI checks,
+                     links)
+    abefore_model    after a tool step: re-check instructions that depend on the tools, fold in
                      tool-returned instructions
     awrap_model_call system + step prompt, tool catalog, progress message BEFORE tools
     awrap_tool_call  tool_call / tool_result events, tool-returned instructions
-    aafter_agent     ready, history summary, active-set pruning
+    aafter_agent     ready, session saved
 """
 
 from __future__ import annotations
 
-import asyncio
-import inspect
 import re
 import time
 import uuid
 from typing import Annotated, Any, Awaitable, Callable, Sequence
 
 from langchain.agents.middleware import AgentMiddleware, AgentState, ModelRequest, ModelResponse, ToolCallRequest
-from langchain_core.messages import AIMessage, HumanMessage, RemoveMessage, SystemMessage, ToolMessage
+from langchain_core.messages import AIMessage, SystemMessage, ToolMessage
 from langgraph.types import Command
 from typing_extensions import NotRequired
 
 from . import events
 from .config import ModelRoutes, Settings
-from .definitions import ContextValue, GlossaryTerm, Instruction, Link, TextRenderer, filled_with
+from .definitions import Instruction, Link, TextRenderer, filled_with
 from .llm_client import LLMClient
-from .prefilter import GlossarySelector, SemanticPrefilter
 from .prompts import PROGRESS_NOTES, render_conversation, step_instructions, system_instructions, text_of
 from .selection import InstructionSelector, TurnContext
-from .stages import enrich_instructions, fallback_progress_message, summarize_history
+from .stages import fallback_progress_message
 from .tool_gate import refuse
 
 _SENTENCE_END = re.compile(r"[.!?…](?=\s|$)")
@@ -47,7 +44,7 @@ def _tool_progress(tool: Any) -> tuple[str, str]:
 
 
 class InstructionState(AgentState):
-    # Engine memory across turns: active set, glossary terms, summary, ...
+    # Engine memory across turns: kept-open triggers, tags
     instruction_session: NotRequired[dict[str, Any]]
     instruction_turn_id: NotRequired[str]
     # Free-form conversation variables; tools may update them (merged, not replaced).
@@ -78,15 +75,12 @@ class InstructionMiddleware(AgentMiddleware[InstructionState]):
         *,
         instructions: Sequence[Instruction],
         links: Sequence[Link] = (),
-        terms: Sequence[GlossaryTerm] = (),
-        context_values: Sequence[ContextValue] = (),
         agent_name: str = "the assistant",
         agent_description: str | Callable[[TurnContext], str] = "",
         routes: ModelRoutes | None = None,
         settings: Settings | None = None,
         llm: LLMClient | None = None,
         api_key: str | None = None,
-        enrichment_cache_path: str | None = None,
         text_renderer: TextRenderer | None = None,
         name: str | None = None,
     ) -> None:
@@ -97,43 +91,23 @@ class InstructionMiddleware(AgentMiddleware[InstructionState]):
         self.settings = settings or Settings()
         self.llm = llm or LLMClient(self.routes, api_key=api_key)
         self.instructions = list(instructions)
-        self.terms = list(terms)
-        self.context_values = list(context_values)
         self.agent_name = agent_name
         self.agent_description = agent_description
-        self.enrichment_cache_path = enrichment_cache_path
         # Renders instruction texts (title / when / then) with the turn's variables.
         self.text_renderer = text_renderer
-        self.prefilter = SemanticPrefilter(self.llm, self.settings)
-        self.glossary = GlossarySelector(self.llm, self.settings, self.terms)
         static_description = agent_description if isinstance(agent_description, str) else ""
-        self.selector = InstructionSelector(self.llm, self.settings, self.instructions, links, self.prefilter,
-                                            self.glossary, f"{agent_name}. {static_description}".strip())
+        self.selector = InstructionSelector(self.llm, self.settings, self.instructions, links, f"{agent_name}. {static_description}".strip())
         # Turns in progress, by instruction_turn_id. Removed in aafter_agent, or by
         # _drop_stale_turns when a turn failed before reaching it.
         self._turns: dict[str, TurnContext] = {}
-        self._ready = False
-        self._init_lock = asyncio.Lock()
 
     @property
     def reply_model(self):
         """The `reply` route as a LangChain chat model: pass it to create_agent."""
         return self.llm.chat_model(self.routes.reply)
 
-    # ── startup: enrichment + prefilter training (once) ──────────────────────
-    async def ainit(self) -> None:
-        async with self._init_lock:
-            if self._ready:
-                return
-            if self.instructions:
-                events.status("processing", "Preparing instructions")
-                await enrich_instructions(self.llm, self.instructions, cache_path=self.enrichment_cache_path)
-                await self.prefilter.train([i for i in self.instructions if i.enabled and not i.exact])
-            self._ready = True
-
     # ── 1. before_agent: acknowledge, load context, select ────────────────────
     async def abefore_agent(self, state: InstructionState, runtime: Any) -> dict[str, Any] | None:
-        await self.ainit()
         turn_id = uuid.uuid4().hex
         events.status("acknowledged")
         ctx = TurnContext(
@@ -141,7 +115,6 @@ class InstructionMiddleware(AgentMiddleware[InstructionState]):
             session=dict(state.get("instruction_session") or {}),
             state=dict(state),
             runtime_context=getattr(runtime, "context", None),
-            reasoning_level=self.settings.reasoning_level,
         )
         self._drop_stale_turns()
         self._turns[turn_id] = ctx
@@ -150,22 +123,11 @@ class InstructionMiddleware(AgentMiddleware[InstructionState]):
         started = time.perf_counter()
         try:
             with filled_with(self.text_renderer, ctx.vars):
-                ctx.context_values, _ = await asyncio.gather(self._load_values(ctx), self.selector.fill(ctx))
+                await self.selector.fill(ctx)
         except Exception as exc:  # fail open: answer with the general principles only
             events.emit("warning", where="selection", error=repr(exc))
         events.stage("prepared", ms=round((time.perf_counter() - started) * 1000))
         return {"instruction_turn_id": turn_id}
-
-    async def _load_values(self, ctx: TurnContext) -> list[tuple[ContextValue, Any]]:
-        out = []
-        for cv in self.context_values:
-            value = cv.value
-            if callable(value):
-                value = value(ctx)
-                if inspect.isawaitable(value):
-                    value = await value
-            out.append((cv, value))
-        return out
 
     def _drop_stale_turns(self) -> None:
         cutoff = time.monotonic() - self.settings.turn_ttl_seconds
@@ -174,6 +136,33 @@ class InstructionMiddleware(AgentMiddleware[InstructionState]):
 
     def _ctx(self, state: Any) -> TurnContext | None:
         return self._turns.get((state or {}).get("instruction_turn_id", ""))
+
+    # ── preview: the first step of a turn, without a reply ─────────────────────
+    async def preview(self, state: dict[str, Any], tools: Sequence[Any],
+                      assumed: dict[str, bool] | None = None) -> dict[str, Any]:
+        """What the model would be sent for these messages and variables. Checks run as in a
+        turn (AI and similarity ones call their models) except those in `assumed`. Nothing
+        is replied, run or remembered."""
+        ctx = TurnContext(messages=list(state["messages"]), session={}, state=dict(state), assumed=dict(assumed or {}))
+        by_name = {n: t for t in tools if (n := _tool_name(t))}
+        warnings: list[str] = []
+        with filled_with(self.text_renderer, ctx.vars):
+            try:
+                await self.selector.fill(ctx)
+            except Exception as exc:  # a turn goes on without the failed checks; say so here
+                warnings.append(str(exc) or repr(exc))
+            self.selector.select_tools(ctx, list(by_name))
+            ctx.steps = 1
+            request = ModelRequest(model=None, messages=ctx.messages, tools=list(tools), state=dict(state))
+            built, _ = self._build_request(request, ctx, by_name)
+        return {
+            "system": [block["text"] for block in built.system_message.content],
+            "tools": [_tool_name(t) for t in built.tools],
+            "in_play": sorted(self.selector.in_play(ctx)),
+            "applies": {e.instruction.id: e.reasoning for e in ctx.matched},
+            "verdicts": {i: {"ok": e.relevant, "by": e.source, "why": e.reasoning} for i, e in ctx.verdicts.items()},
+            "warnings": warnings,
+        }
 
     # ── 2. before_model: re-check after tools ─────────────────────────────────
     async def abefore_model(self, state: InstructionState, runtime: Any) -> dict[str, Any] | None:
@@ -235,8 +224,7 @@ class InstructionMiddleware(AgentMiddleware[InstructionState]):
     def _build_request(self, request: ModelRequest, ctx: TurnContext,
                        tools_by_name: dict[str, Any]) -> tuple[ModelRequest, str | None]:
         by_id = self.selector.instructions
-        # Everything in play: active set + always-in-prompt (LOW importance, bare
-        # cross-referential) − blocked this turn. The same set decides "Only in" tools.
+        # Everything in play. The same set decides "Only in" tools.
         playing = self.selector.in_play(ctx)
         in_play = [
             i for i in by_id.values()
@@ -244,11 +232,6 @@ class InstructionMiddleware(AgentMiddleware[InstructionState]):
             and i.id in playing
             and (i.then or i.tools)  # bare conditions are not instructions to follow
         ]
-        terms = [self.glossary.terms[t] for t in ctx.terms if t in self.glossary.terms]
-        if not ctx.rendered_term_ids:
-            ctx.rendered_term_ids = {t.id for t in terms}
-        fresh_terms = [t for t in terms if t.id not in ctx.rendered_term_ids]
-
         decision = None
         note = None
         mode = self.settings.progress_mode
@@ -277,16 +260,12 @@ class InstructionMiddleware(AgentMiddleware[InstructionState]):
         system = system_instructions(
             agent_name=self.agent_name,
             agent_description=self._description(ctx),
-            context_values=ctx.context_values,
-            terms=[t for t in terms if t.id in ctx.rendered_term_ids],
             instruction_set=in_play,
-            summary=ctx.summary,
         )
         matched = [] if ctx.giving_up else [e for e in ctx.matched if e.instruction.then or e.instruction.tools]
         step = step_instructions(
             matched=matched,
             overridden=[] if ctx.giving_up else ctx.overridden,
-            fresh_terms=fresh_terms,
             progress_note=note,
             directives=ctx.directives,
         )
@@ -351,7 +330,7 @@ class InstructionMiddleware(AgentMiddleware[InstructionState]):
                 ai.content = text
         elif allowed and self.settings.progress_fallback and decision != "passthrough":
             try:
-                text = await fallback_progress_message(self.llm, render_conversation(ctx.messages, ctx.summary),
+                text = await fallback_progress_message(self.llm, render_conversation(ctx.messages),
                                                        [dict(name=c["name"], args=c["args"]) for c in ai.tool_calls])
             except Exception as exc:
                 events.emit("warning", where="progress_message", error=repr(exc))
@@ -389,44 +368,11 @@ class InstructionMiddleware(AgentMiddleware[InstructionState]):
                         ctx.tool_returned_instructions.append({**payload, "_tool": call["name"]})
         return result
 
-    # ── 5. after_agent: ready, summary, pruning ───────────────────────────────
+    # ── 5. after_agent: ready ───────────────────────────────
     async def aafter_agent(self, state: InstructionState, runtime: Any) -> dict[str, Any] | None:
         turn_id = state.get("instruction_turn_id", "")
         ctx = self._turns.pop(turn_id, None)
         if ctx is None:
             return None
         events.status("ready")
-        update: dict[str, Any] = {}
-        messages = list(state["messages"])
-        ctx.messages = messages
-        try:
-            removals = await self._summarize_if_needed(ctx, messages)
-            if removals:
-                update["messages"] = removals
-        except Exception as exc:
-            events.emit("warning", where="summary", error=repr(exc))
-        self.selector.prune(ctx)
-        update["instruction_session"] = ctx.session
-        return update
-
-    async def _summarize_if_needed(self, ctx: TurnContext, messages: list[Any]) -> list[RemoveMessage]:
-        tokens = sum(len(text_of(m)) for m in messages) // 4 + len(ctx.summary or "") // 4
-        threshold = self.settings.summary_thresholds[ctx.reasoning_level]
-        events.stage("summary.check", tokens=tokens, threshold=threshold)
-        if tokens < threshold:
-            return []
-        keep = self.settings.summary_keep_last_messages
-        # cut at a user message so tool calls and their results stay together
-        cut = max((i for i, m in enumerate(messages[:-keep] if keep else messages) if isinstance(m, HumanMessage)), default=0)
-        if cut <= 0:
-            return []
-        old = messages[:cut]
-        ctx.session["summary"] = await summarize_history(self.llm, ctx.summary, render_conversation(old))
-        # offsets of user messages shift after removal; reset the ones we track
-        removed = sum(isinstance(m, HumanMessage) for m in old)
-        for key in ("active_set", "evicted"):
-            ctx.session[key] = {k: max(-1, v - removed) for k, v in ctx.session.get(key, {}).items()}
-        ctx.session["glossary_offset"] = int(ctx.session.get("glossary_offset", -1)) - removed
-        ctx.session["terms"] = {k: max(0, v - removed) for k, v in ctx.session.get("terms", {}).items()}
-        events.stage("summary.done", removed_messages=len(old), summary=ctx.session["summary"])
-        return [RemoveMessage(id=m.id) for m in old if getattr(m, "id", None)]
+        return {"instruction_session": ctx.session}

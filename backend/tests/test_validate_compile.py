@@ -76,7 +76,7 @@ def test_engine_client_uses_only_listed_models():
     picks = EngineModels(**{**ENGINE_MODELS, "relevance": "jev"})
     routes = MODELS.engine_client("m", picks).routes
     used = {routes.batch_relevance} | {getattr(routes, r).model for r in
-                                        ("reply", "relevance", "summarizer", "enrichment", "progress", "embedding")}
+                                        ("reply", "relevance", "progress", "embedding")}
     assert used == {p.model for p in MODELS.profiles.values()}
 
 
@@ -113,19 +113,17 @@ def test_edge_meaning():
     assert edge_meaning("condition", "instruction") == "only_when"
     assert edge_meaning("instruction", "instruction") == "link"
     assert edge_meaning("condition", "condition") == "link"
-    assert edge_meaning("glossary", "tool") is None
+    assert edge_meaning("tool", "tool") is None
 
 
 def test_build_behavior_links_tools_and_conditions():
     canvas = Canvas.model_validate({"nodes": [
-        node("i1", "instruction", when="user is angry", then="apologize", importance="high"),
+        node("i1", "instruction", when="user is angry", then="apologize"),
         node("i2", "instruction", when="", then="offer a refund"),
-        node("i3", "instruction", when="", then=""),  # empty: ignored
+        node("i3", "instruction", when="", then=""),  # empty: kept, says nothing
         node("c1", "condition", mode="expression", expression="state.vip"),
         node("t1", "tool", name="refund", kind="mock",
              cases=[{"output": "{}", "set_state": [{"variable": "vip", "action": "set", "input": True}]}]),
-        node("g", "glossary", terms=[{"name": "FAST", "description": "instant transfer", "synonyms": "fast, hızlı"}]),
-        node("cv", "context_value", name="tier", value="{{ state.tier }}"),
     ], "edges": [
         edge("i1", "i2", kind="triggers"),
         edge("c1", "i2"),
@@ -133,14 +131,12 @@ def test_build_behavior_links_tools_and_conditions():
     ]})
     b = build_behavior(canvas, {"vip": "boolean"})
     ids = {i.id for i in b.instructions}
-    assert ids == {"i1", "i2", "c1"}
+    assert ids == {"i1", "i2", "i3", "c1"}
     assert {(link.kind, link.source, link.target) for link in b.links} == {("triggers", "i1", "i2"), ("requires", "i2", "c1")}
     by_id = {i.id: i for i in b.instructions}
     assert by_id["i2"].tools == ["refund"]  # gate "always" + a connection = in sections
     assert by_id["c1"].recheck_after_tools == ["refund"]  # the tool writes a variable
-    assert b.terms[0].synonyms == ["fast", "hızlı"]
     assert [t.name for t in b.tools] == ["refund"]
-    assert b.context_values[0].name == "tier"
 
 
 def test_compile_error_lists_issues():

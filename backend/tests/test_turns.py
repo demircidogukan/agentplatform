@@ -138,3 +138,107 @@ async def test_conversation_service_logs_the_turn(fake_models):
     assert log["turns"][0]["detail"]["messages"] == ["Hi there."]
     conversations.delete_project_log("turn-log")
     assert conversations.list_requests("turn-log")["total"] == 0
+
+
+async def test_history_summary_is_one_message_first_in_the_shared_history(fake_models, monkeypatch):
+    """LangChain's SummarizationMiddleware shortens the history; the summary is a message the
+    whole flow keeps (first, before the messages kept as they are), not agent-private memory."""
+    from app.nodes.flow.agent import node as agent_node
+    from instruction_engine import is_summary
+
+    monkeypatch.setattr(agent_node, "TRIGGER", ("messages", 5))
+    monkeypatch.setattr(agent_node, "KEEP", ("messages", 2))
+    p = storage.save_project(simple_agent_project("turn-summary"))
+    rt = Runtime(InMemorySaver())
+    fake_models.script = ["a1"]
+    _, done = await run_turn(rt, p, message="u1")
+    cid = done["conversation_id"]
+    fake_models.script = ["a2"]
+    await run_turn(rt, p, conversation_id=cid, message="u2")
+    fake_models.script = ["SUMMARY", "a3"]  # 5 messages before the reply: summarize first
+    events, done3 = await run_turn(rt, p, conversation_id=cid, message="u3")
+
+    assert done3["type"] == "done", done3
+    asked = next(c for c in fake_models.calls if "live conversation" in str(c[0].content))
+    assert "u1" in str(asked[0].content)  # our prompt, and nothing trimmed away
+    assert [m["text"] for m in done3["messages"]] == ["u3", "a3"]  # the summary is not a chat message
+    assert any(e.get("stage") == "summary.done" for e in events if e["type"] == "trace")
+    snap = await rt.graph_for(p).aget_state(rt.config(p.id, cid))
+    texts = [m.content for m in snap.values["messages"]]
+    assert is_summary(snap.values["messages"][0]) and "SUMMARY" in texts[0]
+    assert texts[1:] == ["a2", "u3", "a3"] or texts[1:] == ["u3", "a3"]
+    assert sum(is_summary(m) for m in snap.values["messages"]) == 1
+    history = await rt.history(p, cid)
+    assert all("SUMMARY" not in m["text"] for m in history["messages"])
+
+
+async def test_summary_kept_in_an_old_session_moves_into_the_history(fake_models):
+    from instruction_engine import is_summary
+
+    p = storage.save_project(simple_agent_project("turn-old-summary"))
+    rt = Runtime(InMemorySaver())
+    fake_models.script = ["a1"]
+    _, done = await run_turn(rt, p, message="u1")
+    cid = done["conversation_id"]
+    graph = rt.graph_for(p)
+    config = rt.config(p.id, cid)
+    snap = await graph.aget_state(config)
+    session = {**snap.values["sessions"]["agent"], "summary": "The user is called Ada."}
+    await graph.aupdate_state(config, {"sessions": {"agent": session}})
+
+    fake_models.script = ["a2"]
+    await run_turn(rt, p, conversation_id=cid, message="u2")
+    sent = fake_models.calls[-1][1:]  # after the system message
+    assert is_summary(sent[0]) and "Ada" in sent[0].content
+    snap = await graph.aget_state(config)
+    assert [m.content for m in snap.values["messages"][1:]] == ["u1", "a1", "u2", "a2"]
+    assert "summary" not in snap.values["sessions"]["agent"]
+
+
+def two_agents(pid: str, history_b: str):
+    """Turn 2 goes to agent A, every other turn to agent B; turn 1 opens with a fixed greeting."""
+    return project(pid, [
+        node("state", "state", variables=[{"name": "turn", "type": "integer", "default": 0}]),
+        node("count", "set_state", updates=[{"variable": "turn", "action": "add", "input": 1}]),
+        node("route", "router", mode="rules", routes=[{"id": "first", "expression": "state.turn == 1"},
+                                                      {"id": "a", "expression": "state.turn == 2"}]),
+        node("hello", "replies", replies=[{"id": "r1", "text": "Hello!"}]),
+        node("A", "agent", title="A", name="A", model="m"),
+        node("B", "agent", title="B", name="B", model="m", history=history_b),
+        node("response", "response"),
+    ], [
+        edge("state", "count"), edge("count", "route"),
+        edge("route", "hello", "first", "r1"), edge("route", "A", "a"), edge("route", "B", "else"),
+        edge("hello", "response"), edge("A", "response"), edge("B", "response"),
+    ])
+
+
+async def _talk(rt, p, fake_models) -> tuple[str, list[list[str]]]:
+    """Greeting, then u2 (A), u3 (B), u4 (B). Returns what B's model was sent on its two turns."""
+    _, opened = await run_turn(rt, p)
+    cid = opened["conversation_id"]
+    seen = []
+    for text in ("u2", "u3", "u4"):
+        fake_models.script = [f"reply to {text}"]
+        _, done = await run_turn(rt, p, conversation_id=cid, message=text)
+        assert done["type"] == "done", done
+        seen.append([m.content for m in fake_models.calls[-1][1:]])  # after the system message
+    return cid, seen[1:]
+
+
+async def test_an_agent_with_its_own_history_sees_only_the_turns_it_answered(fake_models):
+    p = storage.save_project(two_agents("own-history", "own"))
+    rt = Runtime(InMemorySaver())
+    cid, b_sent = await _talk(rt, p, fake_models)
+    assert b_sent == [["u3"], ["u3", "reply to u3", "u4"]]  # no greeting, nothing of agent A
+    # The conversation the user sees still has everything, once.
+    history = await rt.history(p, cid)
+    assert [m["text"] for m in history["messages"]] == \
+        ["Hello!", "u2", "reply to u2", "u3", "reply to u3", "u4", "reply to u4"]
+
+
+async def test_a_shared_history_agent_sees_the_whole_conversation(fake_models):
+    p = storage.save_project(two_agents("shared-history", "shared"))
+    rt = Runtime(InMemorySaver())
+    _, b_sent = await _talk(rt, p, fake_models)
+    assert b_sent[0] == ["Hello!", "u2", "reply to u2", "u3"]

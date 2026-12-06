@@ -17,14 +17,14 @@ from ..schema import EngineModels, ModelProfile
 # "off" asks for the least reasoning the model allows.
 _REASONING = {"off": "minimal", "low": "low", "medium": "medium", "high": "high"}
 
-ENGINE_ROLES = ("relevance", "summarizer", "enrichment", "progress", "embedding")
+ENGINE_ROLES = ("relevance", "summarizer", "progress", "embedding")
 
 # Which model kinds fit each use. An LLM ("chat") can also decide.
 CONVERSATION = ("chat",)
 DECISION = ("decision", "chat")
 EMBEDDING = ("embedding",)
 ROLE_KINDS = {"relevance": DECISION, "summarizer": CONVERSATION,
-              "enrichment": CONVERSATION, "progress": CONVERSATION, "embedding": EMBEDDING}
+              "progress": CONVERSATION, "embedding": EMBEDDING}
 # Roles that may run a yes/no-only Decisions API model (see ModelProfile.decisions_api).
 DECISIONS_API_ROLES = ("relevance",)
 
@@ -73,11 +73,11 @@ class Models:
         def pick(role: str) -> Route:
             return self.route(getattr(engine, role), f"{what}, {role} model")
 
-        # The relevance decision model: a Decisions model judges all instructions in one
-        # request, an LLM judges them one by one.
+        # The relevance decision model: a Decisions model or an LLM, both judge all
+        # instructions in one request. (With a Decisions model the engine never uses the
+        # `relevance` route; it only has to be filled.)
         chosen = pick("relevance")
         if self.get(engine.relevance).decisions_api:
-            # Reasoning level "max" judges one by one, which a Decisions model can't do.
             relevance, batch, batch_key = reply, chosen.model, chosen.api_key
         else:
             relevance, batch, batch_key = chosen, None, None
@@ -87,8 +87,6 @@ class Models:
             relevance=relevance,
             batch_relevance=batch,
             batch_relevance_key=batch_key,
-            summarizer=pick("summarizer"),
-            enrichment=pick("enrichment"),
             progress=pick("progress"),
             embedding=pick("embedding"),
         )

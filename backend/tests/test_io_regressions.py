@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import threading
 import time
 from pathlib import Path
@@ -14,7 +13,6 @@ from app import conversations, knowledge, storage, testing
 from app.main import app
 from app.runtime.runner import Runtime
 from app.schema import ModelProfile
-from instruction_engine.stages import _merge_cache
 from tests.conftest import simple_agent_project
 
 
@@ -48,13 +46,6 @@ def test_c6_concurrent_test_runs_are_all_persisted():
     assert len(runner.runs("runs-race")) == 20
     assert not list(testing.TESTS_DIR.glob("runs-race*.tmp"))
     testing.delete_project("runs-race")
-
-
-def test_c7_enrichment_cache_writes_merge(tmp_path):
-    path = tmp_path / "enrichment.json"
-    _merge_cache(path, {"agent_a": 1})
-    _merge_cache(path, {"agent_b": 2})
-    assert json.loads(path.read_text(encoding="utf-8")) == {"agent_a": 1, "agent_b": 2}
 
 
 async def test_c8_deleting_a_project_deletes_its_conversations(fake_models):

@@ -1,7 +1,7 @@
 """The project document the studio saves and the compiler reads.
 
 A project is a flow (a LangGraph StateGraph drawn on the canvas). Agent nodes carry
-their own canvas of behavior boxes (instructions, conditions, tools, glossary...).
+their own canvas of behavior boxes (instructions, conditions, tools...).
 Node `data` stays a free dict in the document (the frontend owns its shape); each
 box type's typed model lives in its own folder (app/nodes/<flow|canvas>/<type>/).
 This module keeps the document itself and the types several boxes share.
@@ -74,6 +74,7 @@ class EngineModels(Loose):
     # Older projects only (a raw model id outside the shared list): ignored, `relevance` covers it.
     batch_relevance: str | None = None
     summarizer: str | None = None
+    # Older projects only: instructions no longer get generated examples. Kept, not read.
     enrichment: str | None = None
     progress: str | None = None
     embedding: str | None = None

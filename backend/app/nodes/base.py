@@ -69,7 +69,7 @@ class CanvasBox:
     Data: ClassVar[type[Loose]]
 
     def contribute(self, out: "BehaviorBuilder", box: Node) -> None:
-        """Add what this box means for the agent (instructions, tools, terms...)."""
+        """Add what this box means for the agent (instructions, tools...)."""
 
     def validate(self, c: "CanvasChecks", box: Node, data: Any) -> None:
         """Report issues with c.err / c.warn. `data` is already a valid self.Data."""

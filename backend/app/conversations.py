@@ -81,7 +81,7 @@ class ConversationService:
         cid, tid, done, error = conversation_id, trace_id, None, None
         try:
             async for event in self.runtime.turn(project, conversation_id=conversation_id, message=message,
-                                                 state=state, trace_id=trace_id):
+                                                 state=state, trace_id=trace_id, record_sent=source == "chat"):
                 kind = event["type"]
                 if kind == "start":
                     cid, tid = event["conversation_id"], event["trace_id"]
@@ -99,7 +99,7 @@ class ConversationService:
                             rules[iid] = {"node_id": iid, "agent": agent, "title": title, "why": sel.get("why") or sel.get("by") or ""}
                     elif event.get("event") == "knowledge":
                         knowledge.append({k: event.get(k) for k in ("kb", "query", "results", "ms")})
-                    if event.get("event") not in ("status",) and len(trace) < 300:
+                    if event.get("event") not in ("status", "sent") and len(trace) < 300:  # prompts are not logged
                         trace.append({k: v for k, v in event.items() if k != "type"})
                 elif kind == "done":
                     done = event

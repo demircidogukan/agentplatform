@@ -105,3 +105,32 @@ def test_old_knowledge_bases_get_tool_fields():
 def test_empty_user_prompts_are_written_out():
     p = _project([_n("a", "agent"), _n("l", "llm", prompt="  "), _n("c", "llm", prompt="Summarise")])
     assert [n.data["prompt"] for n in p.flow.nodes] == ["{{ state.user_message }}", "{{ state.user_message }}", "Summarise"]
+
+
+def test_instructions_get_a_keep_open_setting():
+    canvas = {"nodes": [_n("matched", "instruction", when="the user is angry"), _n("plain", "instruction", then="Hi"),
+                        _n("chosen", "instruction", when="x", keep_open="turn")], "edges": []}
+    p = _project([_n("a", "agent", canvas=canvas)])
+    boxes = p.flow.nodes[0].data["canvas"]["nodes"]
+    assert [b["data"]["keep_open"] for b in boxes] == ["conversation", "turn", "turn"]
+
+
+def test_context_values_and_glossary_terms_become_sections():
+    canvas = {"nodes": [
+        _n("cv", "context_value", name="tier", description="customer tier", value="{{ state.tier }}"),
+        _n("g", "glossary", terms=[{"name": "FAST", "description": "instant transfer", "synonyms": "anında transfer, "},
+                                   {"name": "", "description": "ignored"}]),
+        _n("t", "tool", name="x")], "edges": []}
+    p = _project([_n("a", "agent", canvas=canvas)])
+    out = p.flow.nodes[0].data["canvas"]
+    boxes = {b["id"]: b for b in out["nodes"]}
+    assert [b["id"] for b in out["nodes"]] == ["cv", "g_0", "g_0_when", "t"]  # facts first
+    assert boxes["cv"]["type"] == "instruction"
+    assert boxes["cv"]["data"] == {"title": "tier", "then": "tier (customer tier): {{ state.tier }}", "keep_open": "turn"}
+    assert boxes["g_0"]["data"] == {"title": "FAST", "keep_open": "conversation",
+                                    "then": "FAST (also called: anında transfer): instant transfer"}
+    assert boxes["g_0_when"]["data"] == {"title": "FAST", "mode": "mention", "words": ["FAST", "anında transfer"]}
+    assert [(e["source"], e["target"], e["data"]) for e in out["edges"]] == [("g_0_when", "g_0", {"role": "trigger"})]
+    # running it again changes nothing
+    again = Project.model_validate(p.model_dump(mode="json"))
+    assert again.flow.nodes[0].data["canvas"] == out

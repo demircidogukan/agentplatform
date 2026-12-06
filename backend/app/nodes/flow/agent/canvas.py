@@ -1,10 +1,11 @@
 """An Agent box's own canvas → instruction-engine inputs, and its checks.
 
-Boxes (app/nodes/canvas/<type>/): instruction, condition, tool, glossary, context_value.
+Boxes (app/nodes/canvas/<type>/): instruction, condition, tool.
 Each box adds itself (CanvasBox.contribute); the connections are read here, their
 meaning comes from the two box types:
   instruction — tool          the tool is offered while the instruction is in play
-  condition  → instruction    the instruction applies only while the condition holds
+  condition  → instruction    required: the instruction applies only while the condition holds
+                              edge.data.role "trigger": one of its triggers (any one opens it)
   condition  → condition      the lower condition is checked only while the upper holds
   instruction → instruction   edge.data.kind: triggers | requires | blocks | overrides
                               (default requires: the lower one applies only after the upper)
@@ -18,7 +19,7 @@ from typing import Any
 from langchain_core.tools import BaseTool
 from pydantic import ValidationError
 
-from instruction_engine import ContextValue, GlossaryTerm, Instruction, Link, ToolGate
+from instruction_engine import Instruction, Link, ToolGate
 
 from ....schema import LINK_KINDS, Canvas, Node
 
@@ -29,8 +30,6 @@ RULE_TYPES = {"instruction", "condition"}
 class AgentBehavior:
     instructions: list[Instruction] = field(default_factory=list)
     links: list[Link] = field(default_factory=list)
-    terms: list[GlossaryTerm] = field(default_factory=list)
-    context_values: list[ContextValue] = field(default_factory=list)
     tools: list[BaseTool] = field(default_factory=list)
     tool_gates: list[ToolGate] = field(default_factory=list)  # tools not always offered
     # node id → what the engine calls it (instructions use the node id)
@@ -79,7 +78,10 @@ def build_behavior(canvas: Canvas, var_types: dict[str, str], project_id: str = 
         elif meaning == "only_when":
             cond, rule = (a, b) if a.type == "condition" else (b, a)
             if cond.id in by_id and rule.id in by_id:
-                out.links.append(Link("requires", source=rule.id, target=cond.id))
+                if (e.data or {}).get("role") == "trigger":
+                    by_id[rule.id].any_of.append(cond.id)
+                else:
+                    out.links.append(Link("requires", source=rule.id, target=cond.id))
         elif meaning == "link" and e.source in by_id and e.target in by_id:
             if a.type == "condition" and b.type == "condition":
                 out.links.append(Link("requires", source=e.target, target=e.source))
@@ -95,7 +97,7 @@ def build_behavior(canvas: Canvas, var_types: dict[str, str], project_id: str = 
     # Expression conditions change when tools write variables: check them again then.
     writers = [d.name for d in tools_by_node.values() if d.set_state or any(c.set_state for c in d.cases)]
     for ins in by_id.values():
-        if ins.predicate is not None:
+        if ins.predicate is not None:  # a mention check just gives the same answer
             ins.recheck_after_tools = list(writers)
 
     out.instructions = list(by_id.values())

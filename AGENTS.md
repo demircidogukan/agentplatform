@@ -1,7 +1,7 @@
 # Agent Studio — working notes
 
 A studio for drawing conversational agents. A project is a **flow** of boxes (LangGraph) on a canvas;
-each Agent box has its own **canvas** of instructions, conditions, tools, glossary terms and context values,
+each Agent box has its own **canvas** of instructions, conditions and tools,
 run by the instruction engine (`backend/instruction_engine/`, a LangChain agent middleware).
 
 Details live next to the code:

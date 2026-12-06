@@ -14,12 +14,15 @@ $env:BACKEND_URL = "http://127.0.0.1:8001"; npm run dev   # backend on another p
 - **Flow canvas**: State, Agent, LLM call, Router (one connection dot per route + `else`), Set variables,
   Ask the user, Replies, and the Response bar where turns end. Ctrl+Z / Ctrl+Y undo and redo edits.
 - **Agent canvas**: double-click an Agent box (or "Open canvas"). Instruction, Condition, Tool (mock, HTTP,
-  Python, MCP or knowledge search), Glossary, Context value. Instruction → instruction connections have a
+  Python, MCP or knowledge search). Instruction → instruction connections have a
   kind (after / triggers / blocks / overrides) picked on the connection label.
 - **Editor panel**: click a box. Condition rows compile to the Jinja the backend evaluates (`src/logic.js`).
 - **Tests / API / Requests**: scenario tests, the project's API page, the request log.
 - **Test chat**: saves unsaved edits, streams the turn over SSE, shows tool calls, route choices, variable
   changes and the engine trace, and lights up on the canvas the boxes that ran (flow) or applied (agent).
+  “📤 What was sent” under a turn shows each agent model call as it went: system prompt, messages, tools.
+- **Prompt preview** (inside an agent, “👁 Preview prompt” on the Prompt panel): type a message, tick conditions and read the
+  prompt the agent would send. No model is called: only “Word mentioned” is checked from the message.
 - **Models / Knowledge**: the shared model list (API keys write-only) and the project's knowledge bases.
 
 ## Files
@@ -38,6 +41,7 @@ src/studio/       what App uses: document.js (saved ↔ shown project), useCanva
                   useHistory (undo / redo), files.js (JSON export / import), NewProjectModal
 src/AgentBuilder.jsx  an agent's canvas as an editable list
 src/Chat.jsx      test chat
+src/PromptPreview.jsx, SentView.jsx, Markdown.jsx   prompt preview and “What was sent”
 src/ModelsModal.jsx
 src/logic.js      condition rows ↔ Jinja, helpers
 src/layout.js     dagre auto-layout

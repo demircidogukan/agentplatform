@@ -1,43 +1,53 @@
-"""Per-turn instruction selection.
+"""Per-turn instruction selection. Only what an instruction declares is checked.
 
-fill():   strategy per instruction → [predicate | semantic prefilter | LLM relevance check
-          (per-instruction fan-out or one batch request)] in parallel with glossary
-          selection → link resolution (triggers / requires / blocks / overrides).
+fill():   1. exact checks (predicate / similarity), in code
+          2. AI check of every instruction with a `when`, unless a code check it
+             requires already failed or it stays open for the rest of the conversation
+          3. resolve: what is in the prompt, and what applies to this turn
 select_tools(): the tools of this step: a tool connected to instructions (sections)
           is offered only while one of them is in play; the others always.
-update(): after tools ran → re-check instructions gated on those tools, fold in
-          instructions the tools returned, lexical glossary hits from tool output.
-prune():  after the turn, keep the active set bounded.
+update(): after tools ran → check again what depends on them, fold in
+          instructions the tools returned.
+
+An instruction is in play when (a) everything it `requires` is in play, and (b) it has
+no triggers, or one of them holds now (its own `when`, or an `any_of` instruction), or
+one held recently enough (`keep_open`).
 """
 
 from __future__ import annotations
 
-import asyncio
 import time
 from dataclasses import dataclass, field
-from enum import IntEnum
 from typing import Any, Sequence
 
 from langchain_core.messages import BaseMessage, HumanMessage
 from pydantic import BaseModel
 
 from . import events
-from .config import Importance, ReasoningLevel, Settings
+from .config import Settings
 from .llm_client import LLMClient
-from .prefilter import GlossarySelector, SemanticPrefilter
-from .prompts import decision_question, decision_state, relevance_prompt, render_conversation, render_line, text_of
-from .definitions import ContextValue, Evaluation, Instruction, Link
+from .prompts import decision_question, decision_state, is_summary, relevance_prompt, render_conversation, text_of
+from .definitions import Evaluation, Instruction, Link
 
 
-class RelevanceSchema(BaseModel):
-    tldr: str
+class RelevanceAnswer(BaseModel):
+    id: str
     s: int
 
 
-class Strategy(IntEnum):
-    ALWAYS = 1  # in play without any relevance work (small inventory)
-    SEMANTIC = 2  # embedding prefilter only → active set ("use your judgment")
-    LLM_CHECK = 3  # a real per-turn verdict (per-instruction LLM or batch model)
+class RelevanceAnswers(BaseModel):
+    answers: list[RelevanceAnswer]
+
+
+async def score_relevance(llm: LLMClient, route_name: str, conversation: str, items: dict[str, str]) -> dict[str, int]:
+    """Score 1-5 for every item (id → text) with ONE request to the `relevance` model.
+    An item the model left out scores 0 (not relevant) and a warning is emitted."""
+    res = await llm.schematic(route_name, llm.routes.relevance, RelevanceAnswers, relevance_prompt(conversation, list(items.items())))
+    given = {a.id: a.s for a in res.answers}
+    left_out = [i for i in items if i not in given]
+    if left_out:
+        events.emit("warning", where=route_name, error=f"The model gave no score for: {', '.join(left_out)}")
+    return {i: given.get(i, 0) for i in items}
 
 
 @dataclass
@@ -45,17 +55,16 @@ class TurnContext:
     """Everything one turn computes. Lives in memory for the duration of a run."""
 
     messages: list[BaseMessage]
-    session: dict[str, Any]  # persisted: active_set, evicted, terms, summary, ...
+    session: dict[str, Any]  # persisted: open, tags
     state: dict[str, Any] = field(default_factory=dict)  # the agent's graph state (vars, ...)
     runtime_context: Any = None
-    reasoning_level: ReasoningLevel = ReasoningLevel.MEDIUM
-    context_values: list[tuple[ContextValue, Any]] = field(default_factory=list)
+    assumed: dict[str, bool] = field(default_factory=dict)  # preview: verdicts the caller sets
     matched: list[Evaluation] = field(default_factory=list)  # selected for this turn
-    active_set: set[str] = field(default_factory=set)  # sticky session set (ids)
+    playing: set[str] = field(default_factory=set)  # in the prompt (ids)
+    verdicts: dict[str, Evaluation] = field(default_factory=dict)  # this turn's own checks
+    from_tools: list[Evaluation] = field(default_factory=list)  # instructions tools returned
     overridden: list[Instruction] = field(default_factory=list)
     blocked: set[str] = field(default_factory=set)
-    terms: dict[str, int] = field(default_factory=dict)
-    rendered_term_ids: set[str] = field(default_factory=set)
     available_tools: list[str] = field(default_factory=list)
     executed_tools: list[str] = field(default_factory=list)
     rechecked_after: set[str] = field(default_factory=set)
@@ -68,20 +77,35 @@ class TurnContext:
     started_at: float = field(default_factory=time.monotonic)
 
     @property
-    def summary(self) -> str | None:
-        return self.session.get("summary")
-
-    @property
     def vars(self) -> dict[str, Any]:
         return self.state.get("vars") or {}
 
-    def user_messages(self) -> list[tuple[str, int]]:
-        out, n = [], 0
-        for m in self.messages:
-            if isinstance(m, HumanMessage):
-                out.append((f"user: {text_of(m)}", n))
-                n += 1
-        return out
+    def _said_by_user(self) -> list[BaseMessage]:
+        """What the user wrote. Notes the host adds for one run ("continue-…") and the history
+        summary are user messages too, but not the user's."""
+        return [m for m in self.messages if isinstance(m, HumanMessage) and not is_summary(m)
+                and not str(m.id or "").startswith("continue-")]
+
+    def said(self) -> str:
+        """The last thing the user said."""
+        said = self._said_by_user()
+        return text_of(said[-1]) if said else ""
+
+    def mark(self) -> str:
+        """Where the conversation is now, kept in the session: the id of the user's last message
+        ("" before the user has said anything). Ids survive the history summary; positions don't."""
+        said = self._said_by_user()
+        return str(said[-1].id) if said else ""
+
+    def messages_since(self, mark: str | int) -> int | None:
+        """How many messages the user has written since `mark`; None when that message was
+        summarized away (it is older than every message still in the history)."""
+        ids = [str(m.id) for m in self._said_by_user()]
+        if isinstance(mark, int):  # sessions saved before marks were ids: a count of user messages
+            return max(len(ids) - mark, 0)
+        if mark == "":
+            return len(ids)
+        return len(ids) - 1 - ids.index(mark) if mark in ids else None
 
 
 class InstructionSelector:
@@ -91,139 +115,69 @@ class InstructionSelector:
         settings: Settings,
         instructions: Sequence[Instruction],
         links: Sequence[Link],
-        prefilter: SemanticPrefilter,
-        glossary: GlossarySelector,
         agent_description: str,
     ) -> None:
         self._llm = llm
         self._s = settings
         self.instructions = {i.id: i for i in instructions if i.enabled}
         self._links = list(links)
-        self._prefilter = prefilter
-        self._glossary = glossary
         self._agent_description = agent_description
 
     # ── link helpers ───────────────────────────────────────────────────────
     def _links_of(self, kind: str, *, source: str | None = None, target: str | None = None) -> list[Link]:
         return [l for l in self._links if l.kind == kind and (source is None or l.source == source) and (target is None or l.target == target)]
 
-    def _is_required(self, ins: Instruction) -> bool:
-        return bool(self._links_of("requires", target=ins.id))
+    def _requirements(self, iid: str) -> list[str]:
+        return [l.target for l in self._links_of("requires", source=iid)]
 
-    def _has_overrides(self, ins: Instruction) -> bool:
-        return bool(self._links_of("overrides", source=ins.id) or self._links_of("overrides", target=ins.id))
+    def _has_triggers(self, ins: Instruction) -> bool:
+        """Something has to happen before it opens."""
+        return not ins.exact and bool(ins.when or ins.any_of)
 
-    def _blocks_others(self, ins: Instruction) -> bool:
-        return bool(self._links_of("blocks", source=ins.id))
-
-    def _raises_level(self, ins: Instruction, ctx: TurnContext) -> bool:
-        return ins.reasoning_level is not None and ins.reasoning_level > ctx.reasoning_level
-
-    def always_in_prompt(self, ins: Instruction) -> bool:
-        """Bare cross-referential instructions ("for anything else..."): always in the
-        prompt, never selected."""
-        return bool(ins.refers_to_other_instructions) and not (
-            ins.tools or ins.tags or ins.reasoning_level
-            or self._is_required(ins) or self._has_overrides(ins) or self._blocks_others(ins) or ins.exact
-        )
-
-    # ── strategy: reasoning level × importance ──────────────────────────────
-    def strategy(self, ins: Instruction, ctx: TurnContext) -> Strategy:
-        batched = self._llm.routes.batch_relevance is not None
-        level, imp = ctx.reasoning_level, ins.importance
-        if level == ReasoningLevel.MIN:
-            s = Strategy.SEMANTIC
-        elif level == ReasoningLevel.LOW:
-            s = Strategy.LLM_CHECK if (imp == Importance.HIGH and batched) else Strategy.SEMANTIC
-        elif level == ReasoningLevel.MEDIUM:
-            s = Strategy.LLM_CHECK if imp == Importance.HIGH or (imp == Importance.NORMAL and batched) else Strategy.SEMANTIC
-        else:  # HIGH, MAX
-            s = Strategy.SEMANTIC if imp == Importance.LOW else Strategy.LLM_CHECK
-
-        if s < Strategy.LLM_CHECK:
-            if (
-                ins.tags
-                or self._is_required(ins)
-                or self._has_overrides(ins)
-                or self._blocks_others(ins)
-                or (level >= ReasoningLevel.MEDIUM and ins.tools)
-                or self._raises_level(ins, ctx)
-                or ins.refers_to_other_instructions
-            ):
-                return Strategy.LLM_CHECK
-            if len(self.instructions) <= self._s.small_inventory_threshold:
-                return Strategy.ALWAYS
-        return s
+    def _kept(self, ins: Instruction, ctx: TurnContext) -> bool:
+        """A trigger held earlier and `keep_open` still covers this message."""
+        since = ctx.session.get("open", {}).get(ins.id)
+        if since is None or ins.keep_open == 0:
+            return False
+        if ins.keep_open is None:
+            return True
+        passed = ctx.messages_since(since)
+        return passed is not None and passed <= ins.keep_open
 
     # ── evaluators ─────────────────────────────────────────────────────────
-    def _queries(self, ctx: TurnContext) -> list[tuple[str, int | None]]:
-        cumulative = render_conversation([m for m in ctx.messages if render_line(m)], ctx.summary)
-        seen: dict[str, int | None] = {}
-        for text, offset in [(cumulative, None), *ctx.user_messages()]:
-            if text and (text not in seen or (offset is not None and (seen[text] is None or offset > seen[text]))):
-                seen[text] = offset
-        return list(seen.items())
-
-    def _context_for(self, ins: Instruction, ctx: TurnContext) -> str:
-        """Other-instruction / requirement context a verdict needs."""
-        parts = []
-        if ins.refers_to_other_instructions:
-            others = [o for o in self.instructions.values()
-                      if o.id != ins.id and (o.id in ctx.active_set or o.importance == Importance.LOW)]
-            if others:
-                parts.append("Other instructions of this agent:\n" + "\n".join(f"- {o.one_line()}" for o in others[:20]))
-        reqs = [self.instructions[l.target] for l in self._links_of("requires", source=ins.id) if l.target in self.instructions]
-        if reqs:
-            parts.append("This instruction only applies together with:\n" + "\n".join(f"- {r.one_line()}" for r in reqs))
-        return ("\n\n" + "\n\n".join(parts)) if parts else ""
+    def _context_for(self, ins: Instruction) -> str:
+        """The requirement context a verdict needs."""
+        reqs = [self.instructions[r] for r in self._requirements(ins.id) if r in self.instructions]
+        if not reqs:
+            return ""
+        return "\n\nThis instruction only applies together with:\n" + "\n".join(f"- {r.one_line()}" for r in reqs)
 
     async def _relevance_check(self, instructions: list[Instruction], ctx: TurnContext) -> list[Evaluation]:
         if not instructions:
             return []
-        conversation = render_conversation(ctx.messages, ctx.summary)
-        # Batch model: one request for the whole set when no per-instruction reasoning is
-        # wanted (level ≤ MEDIUM), and at HIGH for everything but HIGH-importance ones.
-        use_batch = self._llm.routes.batch_relevance is not None and ctx.reasoning_level <= ReasoningLevel.HIGH
-        batched: list[Instruction] = []
-        fanned: list[Instruction] = []
-        for ins in instructions:
-            if use_batch and (ctx.reasoning_level <= ReasoningLevel.MEDIUM or ins.importance != Importance.HIGH):
-                batched.append(ins)
-            else:
-                fanned.append(ins)
-
-        async def by_batch() -> list[Evaluation]:
-            if not batched:
-                return []
+        conversation = render_conversation(ctx.messages)
+        # Either way the whole set is asked in one request: a Decisions model answers
+        # yes/no with a probability, a chat model gives each a score from 1 to 5.
+        if self._llm.routes.batch_relevance is not None:
             answers = await self._llm.decide(
                 decision_state(conversation, self._agent_description),
-                {i.id: decision_question(i, self._context_for(i, ctx).strip()) for i in batched},
+                {i.id: decision_question(i, self._context_for(i).strip()) for i in instructions},
             )
             out = []
-            for i in batched:
+            for i in instructions:
                 p = float(answers.get(i.id, {}).get("noul", 0.0))
                 out.append(Evaluation(i, p >= self._s.batch_probability_threshold, p,
                                       f"Judged {p:.0%} likely to be relevant to your next response.", "batch"))
             return out
-
-        async def one(ins: Instruction) -> Evaluation:
-            res = await self._llm.schematic(
-                "relevance_check", self._llm.routes.relevance, RelevanceSchema,
-                relevance_prompt(conversation, ins, with_tldr=ctx.reasoning_level >= ReasoningLevel.HIGH,
-                                 extra=self._context_for(ins, ctx)),
-            )
-            return Evaluation(ins, res.s >= self._s.relevance_score_threshold, res.s / 5,
-                              res.tldr or f"Rated {res.s * 2}/10 in relevance.", "llm")
-
-        results = await asyncio.gather(by_batch(), *(one(i) for i in fanned))
-        return [*results[0], *results[1:]]
+        scores = await score_relevance(self._llm, "relevance_check", conversation,
+                                       {i.id: i.render() + self._context_for(i) for i in instructions})
+        return [Evaluation(i, scores[i.id] >= self._s.relevance_score_threshold, scores[i.id] / 5,
+                           f"Rated {scores[i.id] * 2}/10 in relevance.", "llm") for i in instructions]
 
     async def _predicates(self, instructions: list[Instruction], ctx: TurnContext) -> list[Evaluation]:
         """The instructions that decide for themselves: predicates and similarity."""
         out = []
-        # Notes the host adds for one run ("continue-…") are not something the user said.
-        said = next((text_of(m) for m in reversed(ctx.messages)
-                     if isinstance(m, HumanMessage) and not str(m.id or "").startswith("continue-")), "")
+        said = ctx.said()
         for ins in instructions:
             if ins.similar is not None:
                 try:
@@ -244,177 +198,167 @@ class InstructionSelector:
             out.append(Evaluation(ins, ok, 1.0 if ok else 0.0, "Its condition holds." if ok else "", "predicate"))
         return out
 
-    async def _semantic(self, instructions: list[Instruction], ctx: TurnContext) -> list[Evaluation]:
-        floors = {iid: int(off) for iid, off in ctx.session.get("evicted", {}).items()}
-        found = await self._prefilter.recall(instructions, self._queries(ctx), floors)
-        return [Evaluation(i, ok, score, "This may or may not be relevant right now - use your judgment.", "semantic")
-                for i, ok, score in found]
+    # ── which instructions need a check ────────────────────────────────────
+    def _locked(self, iid: str, ctx: TurnContext, seen: frozenset[str] = frozenset()) -> bool:
+        """A code check it requires (directly or further up) failed: no point asking the AI."""
+        for r in self._requirements(iid):
+            other = self.instructions.get(r)
+            if other is None:
+                return True
+            if other.exact and r in ctx.verdicts and not ctx.verdicts[r].relevant:
+                return True
+            if r not in seen and self._locked(r, ctx, seen | {iid}):
+                return True
+        return False
+
+    def _stays_open_anyway(self, ins: Instruction, ctx: TurnContext) -> bool:
+        return ins.keep_open is None and self._kept(ins, ctx)
+
+    def _needs_ai(self, ins: Instruction, ctx: TurnContext) -> bool:
+        if ins.exact or not ins.when or self._locked(ins.id, ctx):
+            return False
+        if self._stays_open_anyway(ins, ctx):
+            return False
+        # A bare condition that only opens instructions which are open for good anyway.
+        users = [o for o in self.instructions.values() if ins.id in o.any_of]
+        linked = any(ins.id in (l.source, l.target) for l in self._links)
+        if users and not linked and not (ins.then or ins.tools):
+            return not all(self._stays_open_anyway(o, ctx) or self._locked(o.id, ctx) for o in users)
+        return True
 
     # ── fill: initial preparation ──────────────────────────────────────────
     async def fill(self, ctx: TurnContext) -> None:
-        """Instruction selection and glossary selection, in parallel."""
-        ctx.active_set = {iid for iid in ctx.session.get("active_set", {}) if iid in self.instructions}
-        evaluations = await self._run(list(self.instructions.values()), ctx, with_glossary=True)
-        self._record(ctx, evaluations, append=False)
+        try:
+            await self._check(ctx, [i for i in self.instructions.values() if i.exact])
+            await self._check(ctx, [i for i in self.instructions.values() if self._needs_ai(i, ctx)])
+        finally:  # a failed check counts as "does not hold"; the rest still applies
+            self._resolve(ctx)
 
-    async def _run(self, instructions: list[Instruction], ctx: TurnContext, *, with_glossary: bool = False) -> list[Evaluation]:
-        candidates = [
-            i for i in instructions
-            if (i.importance != Importance.LOW or self._raises_level(i, ctx) or self._is_required(i)
-                or self._has_overrides(i) or self._blocks_others(i) or i.exact)
-            and not self.always_in_prompt(i)
-        ]
-        predicate, semantic, llm, always = [], [], [], []
-        for ins in candidates:
-            if ins.exact:
-                predicate.append(ins)
-                continue
-            s = self.strategy(ins, ctx)
-            if s == Strategy.ALWAYS:
-                if ins.id not in ctx.active_set:
-                    always.append(ins)
-                continue
-            if ins.id not in ctx.active_set:
-                semantic.append(ins)
-            if s == Strategy.LLM_CHECK:
-                llm.append(ins)
-
-        events.stage(
-            "selection.plan",
-            reasoning_level=ctx.reasoning_level.name,
-            predicate=[i.id for i in predicate], semantic=[i.id for i in semantic],
-            llm_check=[i.id for i in llm], always=[i.id for i in always],
-            always_in_prompt=[i.id for i in self.instructions.values()
-                              if i.importance == Importance.LOW or self.always_in_prompt(i)],
-        )
-
-        jobs: list[Any] = [self._semantic(semantic, ctx), self._relevance_check(llm, ctx)]
-        if with_glossary:
-            jobs.append(self._load_glossary(ctx))
-        results = await asyncio.gather(*jobs)
-        found, checked = results[0], results[1]
-        by_predicate = await self._predicates(predicate, ctx)
-
-        events.stage("selection.semantic", results=[
-            {"instruction": e.instruction.id, "relevant": e.relevant, "score": round(e.score, 3)} for e in found])
+    async def _check(self, ctx: TurnContext, instructions: list[Instruction]) -> None:
+        if not instructions:
+            return
+        for i in instructions:
+            if i.id in ctx.assumed:
+                ok = ctx.assumed[i.id]
+                ctx.verdicts[i.id] = Evaluation(i, ok, 1.0 if ok else 0.0, "Set by you." if ok else "", "assumed")
+        instructions = [i for i in instructions if i.id not in ctx.assumed]
+        exact = [i for i in instructions if i.exact]
+        ai = [i for i in instructions if not i.exact]
+        events.stage("selection.plan",
+                     predicate=[i.id for i in exact], llm_check=[i.id for i in ai])
+        by_predicate = await self._predicates(exact, ctx)
+        checked = await self._relevance_check(ai, ctx)
+        for e in by_predicate + checked:
+            ctx.verdicts[e.instruction.id] = e
         events.stage("selection.checked", results=[
             {"instruction": e.instruction.id, "relevant": e.relevant, "score": round(e.score, 3), "by": e.source, "why": e.reasoning}
             for e in checked + by_predicate])
 
-        turn = [e for e in checked + by_predicate if e.relevant]
-        turn_ids = {e.instruction.id for e in turn}
-        admitted = [e for e in found if e.relevant and e.instruction.id not in turn_ids]
-        admitted += [Evaluation(i, True, 0.0, "Few instructions: always considered.", "always")
-                     for i in always if i.id not in turn_ids]
-        # Semantic evidence only admits to the active set; the turn verdict comes from
-        # the LLM check / predicate.
-        return turn + [Evaluation(e.instruction, e.relevant, e.score, e.reasoning, "active:" + e.source) for e in admitted]
+    # ── resolve: verdicts + links + memory → what is in play ───────────────
+    def _live(self, ins: Instruction, ctx: TurnContext, playing: set[str]) -> str | None:
+        """Why a trigger holds right now; None when none does."""
+        own = ctx.verdicts.get(ins.id)
+        if own is not None and own.relevant:
+            return own.reasoning or "It matches the conversation."
+        hit = next((c for c in ins.any_of if c in playing), None)
+        if not hit:
+            return None
+        other = self.instructions[hit]
+        return f"Triggered by: {other.title or other.when or hit}."
 
-    async def _load_glossary(self, ctx: TurnContext) -> None:
-        session_terms = dict(ctx.session.get("terms", {}))
-        last_seen = int(ctx.session.get("glossary_offset", -1))
-        new = [(t, o) for t, o in ctx.user_messages() if o > last_seen]
-        instruction_texts = [i.render() for i in self.instructions.values()]
-        ctx.terms = await self._glossary.recall(session_terms, new, instruction_texts)
-        if new:
-            ctx.session["glossary_offset"] = new[-1][1]
-        ctx.session["terms"] = ctx.terms
-        events.stage("glossary", terms=sorted(ctx.terms))
-
-    # ── link resolution ────────────────────────────────────────────────────
-    def _record(self, ctx: TurnContext, evaluations: list[Evaluation], *, append: bool) -> None:
-        turn = {e.instruction.id: e for e in (ctx.matched if append else [])}
-        for e in evaluations:
-            if not e.source.startswith("active:"):
-                turn[e.instruction.id] = e
-        active = set(ctx.active_set) | {e.instruction.id for e in evaluations if e.source.startswith("active:")}
-
-        # blocks ⇄ triggers ⇄ requires until stable
-        blocked: set[str] = set()
+    def _playing(self, ctx: TurnContext, blocked: set[str], forced: set[str]) -> set[str]:
+        """Start from everything and drop what is not met, until stable."""
+        playing = set(self.instructions) - blocked
         while True:
-            changed = True
-            while changed:  # triggers
-                changed = False
-                for link in self._links:
-                    if (link.kind == "triggers" and link.source in turn and link.target not in turn
-                            and link.target in self.instructions and link.target not in blocked):
-                        turn[link.target] = Evaluation(self.instructions[link.target], True, 1.0,
-                                                       f"Triggered by {link.source}.", "triggered")
-                        changed = True
-            changed = True
-            while changed:  # requires: drop instructions whose requirements are not in play
-                changed = False
-                in_play = set(turn) | active
-                for iid in list(turn):
-                    reqs = self._links_of("requires", source=iid)
-                    if reqs and not all(r.target in in_play and r.target not in blocked for r in reqs):
-                        turn.pop(iid)
-                        changed = True
-            new_blocked = {l.target for l in self._links if l.kind == "blocks" and l.source in turn}
-            if new_blocked <= blocked:
+            out = set()
+            for iid in playing:
+                ins = self.instructions[iid]
+                if not all(r in playing for r in self._requirements(iid)):
+                    continue
+                if iid not in forced:
+                    if ins.exact:
+                        if not (iid in ctx.verdicts and ctx.verdicts[iid].relevant):
+                            continue
+                    elif self._has_triggers(ins) and not (self._live(ins, ctx, playing) or self._kept(ins, ctx)):
+                        continue
+                out.add(iid)
+            if out == playing:
+                return out
+            playing = out
+
+    def _resolve(self, ctx: TurnContext) -> None:
+        blocked: set[str] = set()
+        forced: set[str] = set()  # opened by a "triggers" link
+        while True:
+            playing = self._playing(ctx, blocked, forced)
+            more_forced = forced | {l.target for l in self._links
+                                    if l.kind == "triggers" and l.source in playing and l.target in self.instructions}
+            more_blocked = blocked | {l.target for l in self._links if l.kind == "blocks" and l.source in playing}
+            if more_forced == forced and more_blocked == blocked:
                 break
-            blocked |= new_blocked
-            for iid in blocked:
-                turn.pop(iid, None)
-                active.discard(iid)
+            forced, blocked = more_forced, more_blocked
 
-        # overrides: by link, then by numeric priority
-        overridden: set[str] = set()
-        for link in self._links:
-            if link.kind == "overrides" and link.source in turn and link.target in turn:
-                overridden.add(link.target)
+        # What applies to this turn: in play because something was checked just now.
+        # Always-on instructions, and those only kept open, are in the prompt without that.
+        turn: dict[str, Evaluation] = {}
+        for iid in playing:
+            ins = self.instructions[iid]
+            requirements = self._requirements(iid)
+            live = self._live(ins, ctx, playing) if self._has_triggers(ins) else None
+            if ins.exact:
+                if iid in ctx.verdicts and ctx.verdicts[iid].relevant:
+                    turn[iid] = ctx.verdicts[iid]
+            elif live:
+                own = ctx.verdicts.get(iid)
+                turn[iid] = own if own is not None and own.relevant else Evaluation(ins, True, 1.0, live, "condition")
+            elif iid in forced:
+                turn[iid] = Evaluation(ins, True, 1.0, "Triggered by another instruction.", "triggered")
+            elif requirements and not self._has_triggers(ins):
+                turn[iid] = Evaluation(ins, True, 1.0, "Its conditions hold.", "condition")
+
+        # Memory of triggers: forgotten as soon as a requirement fails.
+        now = ctx.mark()
+        memory = dict(ctx.session.get("open", {}))
+        for iid, ins in self.instructions.items():
+            if ins.keep_open == 0 or not self._has_triggers(ins):
+                memory.pop(iid, None)
+            elif iid in blocked or not all(r in playing for r in self._requirements(iid)):
+                memory.pop(iid, None)
+            elif self._live(ins, ctx, playing):
+                memory[iid] = now
+            elif not self._kept(ins, ctx):
+                memory.pop(iid, None)
+        ctx.session["open"] = memory
+
+        for e in ctx.from_tools:
+            turn[e.instruction.id] = e
+
+        # "overrides" links set their target aside for this turn
+        overridden = {l.target for l in self._links if l.kind == "overrides" and l.source in turn and l.target in turn}
         survivors = {iid: e for iid, e in turn.items() if iid not in overridden}
-        direct = [e for e in survivors.values() if e.source != "triggered"]
-        if direct:
-            top = max(e.instruction.priority for e in direct)
-            for iid, e in list(survivors.items()):
-                if e.source != "triggered" and e.instruction.priority < top:
-                    overridden.add(iid)
-                    survivors.pop(iid)
 
-        ctx.matched = sorted(survivors.values(), key=lambda e: (-e.instruction.priority, e.instruction.id))
+        ctx.matched = sorted(survivors.values(), key=lambda e: e.instruction.id)
         ctx.overridden = [turn[iid].instruction for iid in sorted(overridden) if iid in turn]
         ctx.blocked = blocked
-        ctx.active_set = active | set(survivors)  # selected instructions join the active set
+        ctx.playing = playing
 
-        # side effects of selected instructions: level, tags
+        # side effects of selected instructions: tags
         for e in ctx.matched:
-            if e.instruction.reasoning_level and e.instruction.reasoning_level > ctx.reasoning_level:
-                ctx.reasoning_level = e.instruction.reasoning_level
             if e.instruction.tags:
                 ctx.session["tags"] = sorted(set(ctx.session.get("tags", [])) | e.instruction.tags)
-
-        now = len(ctx.user_messages())
-        stored = dict(ctx.session.get("active_set", {}))
-        for iid in ctx.active_set:
-            if not iid.startswith("<tool-instruction"):
-                stored[iid] = now
-        for iid in blocked:
-            stored.pop(iid, None)
-        ctx.session["active_set"] = stored
 
         events.stage(
             "selection.resolved",
             selected=[{"instruction": e.instruction.id, "by": e.source, "why": e.reasoning} for e in ctx.matched],
-            active_set=sorted(ctx.active_set),
+            active_set=sorted(ctx.playing),  # everything in the prompt
             overridden=[i.id for i in ctx.overridden],
             blocked=sorted(blocked),
-            reasoning_level=ctx.reasoning_level.name,
         )
 
     # ── tools ───────────────────────────────────────────────────────────────
     def in_play(self, ctx: TurnContext) -> set[str]:
-        """Instructions in the prompt this step: this turn's selection, the session's
-        active set, LOW importance and bare cross-referential ones, minus blocked.
-        Exact ones (variable checks, similarity: Condition boxes) count only when they
-        hold this turn, never from an earlier turn."""
-        matched = {e.instruction.id for e in ctx.matched}
-        return {
-            i.id for i in self.instructions.values()
-            if i.id not in ctx.blocked and (
-                i.id in matched
-                or (not i.exact and (i.id in ctx.active_set or i.importance == Importance.LOW or self.always_in_prompt(i))))
-        }
+        """Instructions in the prompt this step."""
+        return (ctx.playing | {e.instruction.id for e in ctx.matched}) - ctx.blocked
 
     def select_tools(self, ctx: TurnContext, names: Sequence[str]) -> None:
         """`names`: the tools this step may offer, in the agent's order (a ToolGateMiddleware
@@ -433,47 +377,22 @@ class InstructionSelector:
     async def update(self, ctx: TurnContext) -> None:
         executed = set(ctx.executed_tools) - ctx.rechecked_after
         ctx.rechecked_after |= executed
-        matched_ids = {e.instruction.id for e in ctx.matched}
-        gated = [i for i in self.instructions.values() if set(i.recheck_after_tools) & executed and i.id not in matched_ids]
-        evaluations: list[Evaluation] = []
-        if gated:
-            # Instructions that require a re-checked one get another look too.
-            ids = {i.id for i in gated}
-            for link in self._links:
-                if (link.kind == "requires" and link.target in ids and link.source in self.instructions
-                        and link.source not in ids and link.source not in matched_ids):
-                    gated.append(self.instructions[link.source])
-                    ids.add(link.source)
-            events.stage("selection.recheck", after_tools=sorted(executed), instructions=sorted(ids))
-            by_predicate = await self._predicates([i for i in gated if i.exact], ctx)
-            checked = await self._relevance_check([i for i in gated if not i.exact], ctx)
-            evaluations = [e for e in by_predicate + checked if e.relevant]
-        # Instructions a tool returned: this turn only. They live on the turn (ctx.matched),
+        again = [i for i in self.instructions.values() if set(i.recheck_after_tools) & executed]
+        before = len(ctx.from_tools)
+        # Instructions a tool returned: this turn only. They live on the turn,
         # never in self.instructions, which every conversation of the agent shares.
         for n, payload in enumerate(ctx.tool_returned_instructions, start=1):
             iid = f"<tool-instruction-{n}>"
-            if iid in matched_ids:
+            if any(e.instruction.id == iid for e in ctx.from_tools):
                 continue
-            ins = Instruction(id=iid, when=payload.get("when"), then=payload.get("then") or payload.get("content", ""),
-                              priority=payload.get("priority", 0))
-            evaluations.append(Evaluation(ins, True, 1.0, f"Returned by tool {payload.get('_tool', '')}.", "tool"))
-        if evaluations:
-            self._record(ctx, evaluations, append=True)
-        for out in ctx.tool_outputs:  # glossary: lexical only on tool output
-            for tid in self._glossary.lexical(out):
-                ctx.terms.setdefault(tid, len(ctx.user_messages()))
+            ins = Instruction(id=iid, when=payload.get("when"), then=payload.get("then") or payload.get("content", ""))
+            ctx.from_tools.append(Evaluation(ins, True, 1.0, f"Returned by tool {payload.get('_tool', '')}.", "tool"))
+        if again:
+            events.stage("selection.recheck", after_tools=sorted(executed), instructions=sorted(i.id for i in again))
+            await self._check(ctx, [i for i in again if i.exact])
+            # What the new values unlocked was not asked yet; non-exact ones listed are asked again.
+            await self._check(ctx, [i for i in self.instructions.values()
+                                    if (i.id not in ctx.verdicts or i in again) and self._needs_ai(i, ctx)])
+        if again or len(ctx.from_tools) > before:
+            self._resolve(ctx)
         ctx.tool_outputs.clear()
-
-    # ── post-turn: prune the active set ──────────────────────────────────────
-    def prune(self, ctx: TurnContext) -> None:
-        stored: dict[str, int] = dict(ctx.session.get("active_set", {}))
-        n = len(ctx.user_messages())
-        last = int(ctx.session.get("last_prune", -10**9))
-        if len(stored) <= self._s.active_set_high_water or n - last < self._s.min_user_messages_between_prunings:
-            return
-        keep = dict(sorted(stored.items(), key=lambda kv: -kv[1])[: self._s.active_set_target])
-        evicted = dict(ctx.session.get("evicted", {}))
-        for iid in stored.keys() - keep.keys():
-            evicted[iid] = n - 1  # may only come back through a later user message
-        ctx.session.update(active_set=keep, evicted=evicted, last_prune=n)
-        events.stage("active_set.pruned", evicted=sorted(stored.keys() - keep.keys()))

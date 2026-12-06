@@ -1,5 +1,5 @@
 """Model access for every route: the reply chat model, JSON-schema generations
-(relevance / checks / summary / enrichment / progress), embeddings, and the
+(relevance / checks / enrichment / progress), embeddings, and the
 OpenRouter Decisions API used for batched relevance checks.
 
 Every route talks to an OpenAI-compatible endpoint: its own `base_url` / `api_key`,
@@ -225,7 +225,7 @@ class LLMClient:
     # ── embeddings ─────────────────────────────────────────────────────────
     async def embed(self, texts: list[str], route_name: str = "embedding") -> list[list[float]]:
         """Embed with an in-memory cache and single-flight per text, so the
-        instruction, tool and glossary selectors share one request for the same query."""
+        instruction and tool selectors share one request for the same query."""
         route = self.routes.embedding
         url, key = self._endpoint(route)
         missing = [t for t in dict.fromkeys(texts) if t not in self._embedding_cache and t not in self._embedding_locks]

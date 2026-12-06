@@ -157,11 +157,10 @@
           "y": 750
         },
         "data": {
-          "engine_models": {"relevance": "jev", "summarizer": "fast", "enrichment": "fast", "progress": "fast", "embedding": "embed-small"},
+          "engine_models": {"relevance": "jev", "summarizer": "fast", "progress": "fast", "embedding": "embed-small"},
           "title": "Card agent",
           "name": "Mavi",
           "description": "You are Mavi Bank's card assistant. The customer's name is {{ state.customer_name }}.",
-          "reasoning_level": "medium",
           "canvas": {
             "nodes": [
               {
@@ -170,8 +169,7 @@
                 "data": {
                   "title": "Lost card",
                   "when": "the customer says a card was lost or stolen",
-                  "then": "Ask which card (show the last 4 digits from list_cards), confirm, then block it with block_card.",
-                  "importance": "high"
+                  "then": "Ask which card (show the last 4 digits from list_cards), confirm, then block it with block_card."
                 }
               },
               {
@@ -235,16 +233,21 @@
                 }
               },
               {
-                "id": "g",
-                "type": "glossary",
+                "id": "i_fast",
+                "type": "instruction",
                 "data": {
-                  "terms": [
-                    {
-                      "name": "FAST",
-                      "description": "Instant 24/7 transfer system",
-                      "synonyms": "fast transfer"
-                    }
-                  ]
+                  "title": "FAST",
+                  "then": "FAST (also called: fast transfer): Instant 24/7 transfer system",
+                  "keep_open": "conversation"
+                }
+              },
+              {
+                "id": "c_fast",
+                "type": "condition",
+                "data": {
+                  "title": "FAST",
+                  "mode": "mention",
+                  "words": ["FAST", "fast transfer"]
                 }
               },
               {
@@ -317,6 +320,14 @@
             ],
             "edges": [
               {
+                "id": "e_fast",
+                "source": "c_fast",
+                "target": "i_fast",
+                "data": {
+                  "role": "trigger"
+                }
+              },
+              {
                 "id": "e1",
                 "source": "i_lost",
                 "target": "t_list"
@@ -358,7 +369,7 @@
           "y": 750
         },
         "data": {
-          "engine_models": {"relevance": "jev", "summarizer": "fast", "enrichment": "fast", "progress": "fast", "embedding": "embed-small"},
+          "engine_models": {"relevance": "jev", "summarizer": "fast", "progress": "fast", "embedding": "embed-small"},
           "title": "General agent",
           "name": "Mavi",
           "description": "You are Mavi Bank's assistant. Answer in one or two sentences, in the user's language.",

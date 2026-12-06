@@ -26,7 +26,7 @@ from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.types import Command
 
-from instruction_engine import text_of
+from instruction_engine import is_summary, text_of
 
 from .. import storage
 from ..compiler.build import ROW, WAIT, CompileError, compile_project
@@ -51,6 +51,8 @@ def _waiting(snap: Any) -> str | None:
 
 
 def _message_out(m: Any) -> dict[str, Any] | None:
+    if is_summary(m):  # the history summary is for the models, not part of the chat
+        return None
     if isinstance(m, HumanMessage):
         return {"id": m.id, "role": "user", "text": text_of(m)}
     if isinstance(m, AIMessage) and text_of(m).strip():
@@ -134,6 +136,7 @@ class Runtime:
         message: str | None,
         state: dict[str, Any] | None = None,
         trace_id: str | None = None,
+        record_sent: bool = False,  # report each agent's model request ("sent" trace events)
     ) -> AsyncIterator[dict[str, Any]]:
         started = time.perf_counter()
         trace_id = trace_id or uuid.uuid4().hex
@@ -157,6 +160,7 @@ class Runtime:
         new = conversation_id is None
         conversation_id = conversation_id or uuid.uuid4().hex
         config = self.config(project.id, conversation_id, trace_id)
+        config["configurable"]["record_sent"] = record_sent
         thread_id = config["configurable"]["thread_id"]
         lock = self._locks.setdefault(thread_id, asyncio.Lock())
         if lock.locked():

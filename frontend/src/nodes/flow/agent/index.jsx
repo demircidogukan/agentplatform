@@ -8,7 +8,7 @@ const def = {
   help: 'A tool-using agent. Double-click (or “Open canvas”) to draw its instructions, conditions and tools.',
   data: () => ({
     title: 'Agent', name: 'Assistant', description: 'You help users politely and briefly.', prompt: '{{ state.user_message }}', model: null, engine_models: {},
-    reasoning_level: 'medium', max_steps: 10, progress_messages: 'encourage',
+    max_steps: 10, progress_messages: 'encourage', history: 'shared',
     canvas: { nodes: [], edges: [] },
   }),
 }
@@ -23,6 +23,7 @@ function Box(p) {
     <Line k="Model">{p.data._model ? <code>{p.data._model}</code> : <span className="warn">pick one</span>}</Line>
     {p.data.description && <div className="desc"><Pretty text={p.data.description} n={90} /></div>}
     {p.data.prompt && <Line k="User prompt"><Pretty text={p.data.prompt} n={60} /></Line>}
+    {p.data.history === 'own' && <span className="tag">own history</span>}
     {p.data._interactive !== false && p.data.stream === false && <span className="tag">no streaming</span>}
     <div className="agent-counts">{parts.length ? parts.map(([c, l]) => <span key={l} className="tag">{c} {l}</span>) : <span className="muted">Empty canvas</span>}</div>
     <button className="open-canvas nodrag" onClick={(e) => { e.stopPropagation(); p.data._open?.(p.id) }}>Open canvas ↘</button>
@@ -35,8 +36,7 @@ const ROLE_TEXT = {
   relevance: ['Decision: which instructions apply', 'Picks the instructions that fit each message'],
   progress: ['Progress messages', 'Writes the short “one moment…” message before slow tools'],
   summarizer: ['History summary', 'Summarises long conversations'],
-  enrichment: ['Example writer', 'Writes example messages for instructions (once, cached)'],
-  embedding: ['Embedding: instruction and glossary search', 'Pre-filters instructions and glossary terms'],
+  embedding: ['Embedding: similarity', 'Used by Similarity checks'],
 }
 
 // [role, title, hint, rules] for the roles the server lists.
@@ -57,6 +57,14 @@ function Editor({ d, set, ctx, id }) {
     <Field label="User prompt" hint="The model reads this as the user’s message; the chat history keeps what the user really wrote.">
       <JText rows={3} value={d.prompt || ''} onChange={(prompt) => set({ prompt })} variables={ctx.readable} extra={SYS} />
     </Field>
+    <Field label="Conversation history" hint={d.history === 'own'
+      ? 'Sees only the turns this agent answered: no fixed replies, questions or other agents. Its history and summary are its own.'
+      : 'Sees the whole conversation as the user does: fixed replies, questions and other agents included.'}>
+      <select value={d.history || 'shared'} onChange={(e) => set({ history: e.target.value })}>
+        <option value="shared">Shared: the whole conversation</option>
+        <option value="own">Own: only the turns it answered</option>
+      </select>
+    </Field>
     <Field label="Conversation model" hint="Talks with the user: writes the replies and decides tool calls.">
       <ModelSelect value={d.model} onChange={(model) => set({ model })} models={ctx.models} />
     </Field>
@@ -68,13 +76,6 @@ function Editor({ d, set, ctx, id }) {
           onChange={(v) => setEngine(k === 'relevance' ? { [k]: v, batch_relevance: null } : { [k]: v })} />
       </Field>)}
     </details>
-    <div className="row">
-      <Field label="Reasoning">
-        <select value={d.reasoning_level || 'medium'} onChange={(e) => set({ reasoning_level: e.target.value })}>
-          {['min', 'low', 'medium', 'high', 'max'].map((x) => <option key={x}>{x}</option>)}
-        </select>
-      </Field>
-    </div>
     {ctx.interactive && <div style={{ marginBottom: 12 }}><Check checked={d.stream !== false} onChange={(stream) => set({ stream })}>Stream</Check></div>}
     <div className="row">
       <Field label="Max tool steps per turn"><input type="number" min={1} max={50} value={d.max_steps ?? 10} onChange={(e) => set({ max_steps: Number(e.target.value) || 1 })} /></Field>

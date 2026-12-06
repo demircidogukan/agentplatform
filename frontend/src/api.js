@@ -37,6 +37,8 @@ export const api = {
   saveModels: (models) => call('PUT', '/api/models', { models }),
   setModelKeys: (keys) => call('PUT', '/api/models/keys', keys),
 
+  preview: (id, agent, body) => call('POST', `/api/projects/${id}/agents/${agent}/preview`, body),
+
   // knowledge bases
   kbFormat: () => call('GET', '/api/kb-format'),
   kbs: (id) => call('GET', `/api/projects/${id}/kbs`),

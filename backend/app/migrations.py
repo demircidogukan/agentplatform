@@ -6,6 +6,13 @@ Projects (`upgrade_project`, run by `Project` validation on every load):
   - message boxes  -> Replies boxes with one reply
   - knowledge boxes (agent canvas) -> tools of kind "knowledge"
   - agent / LLM boxes with no user prompt -> "{{ state.user_message }}"
+  - instruction boxes with no "keep_open" -> "conversation" if they have a `when` (they
+    used to stay in play once matched), else "turn"
+  - context value boxes (agent canvas) -> sections that are always on, put first (the model
+    follows the rest better when what it should know comes before what it should do)
+  - glossary boxes     -> one section per term, opened by a "mention" condition on its name
+    and synonyms, kept for the conversation. (Terms were also found in section texts and
+    tool results, and by meaning; now only in what the user says.)
 
 Data files:
   - `migrate_project_models` (app startup): per-project model lists and keys
@@ -13,7 +20,7 @@ Data files:
   - `upgrade_kbs` (every knowledge-base list read): tool name, description, top_k, threshold
 
 Old fields still read in place (no rewrite needed), listed so they can be found:
-  - `EngineModels.batch_relevance` (schema.py; kept, no longer read)
+  - `EngineModels.batch_relevance` and `.enrichment` (schema.py; kept, no longer read)
   - LLM box `send_to_chat` (reported by compiler/validate.py)
 
 Tests: tests/test_migrations.py. Add a test with every new upgrade.
@@ -30,7 +37,7 @@ from .schema import USER_MESSAGE, ModelProfile, Project
 
 def upgrade_project(project: Project) -> None:
     for upgrade in (upgrade_start_box, upgrade_end_boxes, upgrade_message_boxes, upgrade_knowledge_boxes,
-                    upgrade_user_prompts):
+                    upgrade_user_prompts, upgrade_facts_and_terms, upgrade_keep_open):
         upgrade(project)
 
 
@@ -99,6 +106,59 @@ def upgrade_user_prompts(project: Project) -> None:
     for node in project.flow.nodes:
         if node.type in ("agent", "llm") and not str(node.data.get("prompt") or "").strip():
             node.data["prompt"] = f"{{{{ state.{USER_MESSAGE} }}}}"
+
+
+def upgrade_facts_and_terms(project: Project) -> None:
+    """Context value and glossary boxes became sections of the agent's prompt."""
+    for agent in project.flow.nodes:
+        canvas = agent.data.get("canvas") or {}
+        boxes = canvas.get("nodes", [])
+        if not any(b.get("type") in ("context_value", "glossary") for b in boxes):
+            continue
+        edges = canvas.setdefault("edges", [])
+        facts, out, gone = [], [], set()
+        for box in boxes:
+            data = box.get("data") or {}
+            at = box.get("position") or {"x": 0, "y": 0}
+            if box.get("type") == "context_value":
+                name = str(data.get("name") or "").strip()
+                if not name:
+                    gone.add(box["id"])
+                    continue
+                about = f" ({data['description']})" if data.get("description") else ""
+                facts.append({**box, "type": "instruction", "data": {
+                    "title": data.get("title") or name, "then": f"{name}{about}: {data.get('value', '')}", "keep_open": "turn"}})
+            elif box.get("type") == "glossary":
+                gone.add(box["id"])
+                for i, term in enumerate(data.get("terms") or []):
+                    name = str(term.get("name") or "").strip()
+                    if not name:
+                        continue
+                    also = term.get("synonyms") or []
+                    also = also if isinstance(also, list) else str(also).split(",")
+                    also = [s.strip() for s in also if s.strip()]
+                    sid, y = f"{box['id']}_{i}", at.get("y", 0) + i * 140
+                    known = f" (also called: {', '.join(also)})" if also else ""
+                    out.append({"id": sid, "type": "instruction", "position": {"x": 320, "y": y}, "data": {
+                        "title": name, "then": f"{name}{known}: {term.get('description', '')}", "keep_open": "conversation"}})
+                    out.append({"id": f"{sid}_when", "type": "condition", "position": {"x": 0, "y": y}, "data": {
+                        "title": name, "mode": "mention", "words": [name, *also]}})
+                    edges.append({"id": f"{sid}_edge", "source": f"{sid}_when", "target": sid, "data": {"role": "trigger"}})
+            else:
+                out.append(box)
+        canvas["nodes"] = facts + out
+        canvas["edges"] = [e for e in edges if e.get("source") not in gone and e.get("target") not in gone]
+
+
+def upgrade_keep_open(project: Project) -> None:
+    """Instructions matched by their `when` used to stay in play for the conversation."""
+    for agent in project.flow.nodes:
+        for box in (agent.data.get("canvas") or {}).get("nodes", []):
+            if box.get("type") != "instruction":
+                continue
+            data = box.setdefault("data", {})
+            if not data.get("keep_open"):
+                data["keep_open"] = "conversation" if str(data.get("when") or "").strip() else "turn"
 
 
 # ── data files ──

@@ -1,104 +1,124 @@
 import { useState } from 'react'
 import { AGENT_DEFS } from './nodes/index.js'
-import { describeRows, fieldCatalog, nextNodeId, toolView, uid } from './logic.js'
-import { Examples, Threshold, JText, Conditions } from './editors/widgets.jsx'
+import { condText, fieldCatalog, nextNodeId, toolView, uid } from './logic.js'
+import { Examples, Threshold, JText, Conditions, KeepOpen, Words } from './editors/widgets.jsx'
 
-// The inside of an agent: a circle with arms (Prompt, Tools, Terms, Facts).
-// The prompt is a tree of headings. Each heading may have a condition; a sub-heading counts only while its parent does.
+// The inside of an agent: a circle with arms (Prompt, Tools).
+// The prompt is a tree of headings. A heading is "always" or has conditions: required ones (all must
+// hold) and triggers (any one opens it). A sub-heading counts only while its parent does.
 // Stored as the same boxes and edges the engine reads:
-//   heading                 = instruction (title, body = "then", "AI decides" = "when")
+//   heading                 = instruction (title, body = "then"; an older "AI decides" trigger = "when")
 //   sub-heading             = instruction <- requires <- parent instruction
-//   "check variables"       = condition box -> only_when -> instruction
+//   required condition      = condition box -> instruction
+//   trigger condition       = condition box -> instruction, edge.data.role = "trigger"
 //   tool kept for a heading = instruction -> uses -> tool
 
 const nameOf = (n) => n?.data?.title || n?.data?.name || ''
 const iconOf = (n) => (n.data.kind === 'knowledge' ? '📚' : AGENT_DEFS[n.type].icon)
 
-const COLUMN = { condition: 0, instruction: 320, tool: 640, glossary: 960, context_value: 960 }
+const COLUMN = { condition: 0, instruction: 320, tool: 640 }
 function positionFor(type, nodes) {
   const x = COLUMN[type] ?? 0
   const below = nodes.filter((n) => Math.abs((n.position?.x ?? 0) - x) < 160).map((n) => (n.position?.y ?? 0) + 220)
   return { x, y: Math.max(0, ...below) }
 }
 
-// A Jinja check in words: state.card_status == 'blocked' -> card_status is blocked
-function plain(expr) {
-  if (!expr?.trim()) return ''
-  return expr.trim().replace(/\bstate\./g, '').replace(/\s*==\s*/g, ' is ').replace(/\s*!=\s*/g, ' is not ')
-    .replace(/\s*>=\s*/g, ' is at least ').replace(/\s*<=\s*/g, ' is at most ').replace(/\s*>\s*/g, ' is more than ').replace(/\s*<\s*/g, ' is less than ')
-    .replace(/\bnot\s+(\w+)/g, '$1 is empty').replace(/['"]/g, '')
-}
-const condText = (c) => {
-  if (c.data.mode === 'ai') return c.data.condition?.trim() ? `AI thinks: ${c.data.condition.trim()}` : ''
-  if (c.data.mode === 'similarity') {
-    const first = (c.data.examples || []).find((s) => s.trim())
-    return first ? `similar to: ${first.trim()}` : ''
-  }
-  return describeRows(c.data.conditions, c.data.match) || plain(c.data.expression)
-}
-
 const Problems = ({ issues }) => issues.map((i, k) => <div key={k} className={i.level === 'error' ? 'ab-err' : 'ab-warn'}>⚠ {i.message}</div>)
 
 // ── the "when" chip of a section and its editor ─────────────────────────────
-function WhenEditor({ n, a }) {
-  const { condsOf, setData, edit, variables, nodes, edges, byId } = a
-  const conds = condsOf(n.id)
-  const varCond = conds.find((c) => (c.data.mode || 'expression') === 'expression')
-  const simCond = conds.find((c) => c.data.mode === 'similarity')
-  const aiCond = conds.find((c) => c.data.mode === 'ai')
-  const [mode, setMode] = useState(varCond ? 'vars' : simCond ? 'similarity' : n.data.when?.trim() || aiCond ? 'ai' : 'always')
+const MODES = [['expression', 'Check variables'], ['ai', 'AI decides'], ['mention', 'Word mentioned'], ['similarity', 'Similarity']]
+const modeOf = (c) => c.data.mode || 'expression'
 
-  // Unhook this section's condition boxes, except `keep`; delete the ones nothing else uses.
-  const dropConds = (keep) => edit((c) => {
-    const mine = conds.filter((x) => x !== keep).map((x) => x.id)
-    const es = c.edges.filter((e) => !(mine.includes(e.source) && e.target === n.id))
-    const orphan = mine.filter((id) => !es.some((e) => e.source === id || e.target === id))
+// One condition of a section: its editor and a remove button.
+function CondRow({ label, onRemove, children, note, issues }) {
+  return <div className="ag-cond">
+    <div className="row between"><b>{label}</b><button className="x" title="Remove this condition" onClick={onRemove}>×</button></div>
+    {children}
+    {note && <div className="tiny">{note}</div>}
+    <Problems issues={issues || []} />
+  </div>
+}
+
+function CondEditor({ c, a }) {
+  const { setData, variables } = a
+  const set = (p) => setData(c.id, p)
+  if (modeOf(c) === 'ai') return <JText single value={c.data.condition || ''} placeholder="the user says their card is lost" variables={variables} hint={false} onChange={(condition) => set({ condition })} />
+  if (modeOf(c) === 'mention') return <Words value={c.data.words} onChange={(words) => set({ words })} />
+  if (modeOf(c) === 'similarity') return <>
+    <Examples value={c.data.examples} onChange={(examples) => set({ examples })} />
+    <Threshold value={c.data.threshold} onChange={(threshold) => set({ threshold })} />
+  </>
+  return <Conditions data={{ ...c.data, raw: c.data.raw ?? (!!c.data.expression?.trim() && !c.data.conditions?.length) }} onChange={set} fields={fieldCatalog(variables)} emptyText="Add a check, e.g. card_status is blocked" />
+}
+
+function WhenEditor({ n, a }) {
+  const { condsOf, isTrigger, setData, edit, variables, nodes, edges, byId } = a
+  const conds = condsOf(n.id)
+  // A trigger written on the section itself (older projects).
+  const [hasWhen] = useState(!!n.data.when?.trim())
+  const [whenGone, setWhenGone] = useState(false)
+  const showWhen = !whenGone && (hasWhen || !!n.data.when?.trim())
+  const [picked, setPicked] = useState(false)
+  const conditional = picked || conds.length > 0 || showWhen
+  const required = conds.filter((c) => !isTrigger(c.id, n.id))
+  const triggers = conds.filter((c) => isTrigger(c.id, n.id))
+
+  // Unhook condition boxes from this section; delete the ones nothing else uses.
+  const drop = (ids) => edit((c) => {
+    const es = c.edges.filter((e) => !(ids.includes(e.source) && e.target === n.id))
+    const orphan = ids.filter((id) => !es.some((e) => e.source === id || e.target === id))
     return { ...c, nodes: c.nodes.filter((x) => !orphan.includes(x.id)), edges: es }
   })
-  const choose = (m) => {
-    setMode(m)
-    if (m === 'always') { setData(n.id, { when: '' }); dropConds() }
-    if (m === 'ai') dropConds(aiCond)
-    if (m === 'vars' && varCond) dropConds(varCond)
-    if (m === 'similarity' && simCond) dropConds(simCond)
-    if ((m === 'vars' && !varCond) || (m === 'similarity' && !simCond)) {
-      setData(n.id, { when: '' })
-      dropConds()
-      const id = nextNodeId(nodes, 'condition')
-      edit((c) => ({
-        ...c,
-        nodes: [...c.nodes, { id, type: 'condition', position: positionFor('condition', c.nodes), data: { ...AGENT_DEFS.condition.data(), title: n.data.title || 'Condition', ...(m === 'similarity' ? { mode: 'similarity', examples: [] } : {}) } }],
-        edges: [...c.edges, { id: uid('e'), source: id, target: n.id }],
-      }))
-    }
+  const addCond = (mode, role) => {
+    const id = nextNodeId(nodes, 'condition')
+    edit((c) => ({
+      ...c,
+      nodes: [...c.nodes, { id, type: 'condition', position: positionFor('condition', c.nodes), data: { ...AGENT_DEFS.condition.data(), title: n.data.title || 'Condition', mode, ...(mode === 'similarity' ? { examples: [] } : {}), ...(mode === 'mention' ? { words: [] } : {}) } }],
+      edges: [...c.edges, { id: uid('e'), source: id, target: n.id, ...(role === 'trigger' ? { data: { role } } : {}) }],
+    }))
   }
-  const shared = varCond ? edges.filter((e) => e.source === varCond.id && e.target !== n.id && byId[e.target]?.type === 'instruction').map((e) => nameOf(byId[e.target]) || 'untitled') : []
-  const aiOnCond = aiCond && !n.data.when
+  const always = () => {
+    setPicked(false)
+    setWhenGone(true)
+    setData(n.id, { when: '' })
+    drop(conds.map((c) => c.id))
+  }
+  const row = (c) => {
+    const shared = edges.filter((e) => e.source === c.id && e.target !== n.id && byId[e.target]?.type === 'instruction').map((e) => nameOf(byId[e.target]) || 'untitled')
+    const upper = condsOf(c.id).map((x) => condText(x) || nameOf(x))
+    const note = [upper.length && `Counts only while: ${upper.join(' and ')}`, shared.length && `Also used by: ${shared.join(', ')}`].filter(Boolean).join(' · ')
+    return <CondRow key={c.id} label={MODES.find(([k]) => k === modeOf(c))?.[1]} onRemove={() => drop([c.id])} note={note} issues={a.issuesOf(c.id)}><CondEditor c={c} a={a} /></CondRow>
+  }
+  const adders = (role) => <div className="row wrap">{MODES.map(([k, l]) => <button key={k} className="ag-add" onClick={() => addCond(k, role)}>+ {l}</button>)}</div>
+  const hasTriggers = triggers.length > 0 || showWhen
   return <div className="ag-when-ed">
     <div className="seg">
-      {[['always', 'Always'], ['vars', 'Check variables'], ['ai', 'AI decides'], ['similarity', 'Similarity']].map(([k, l]) => <button key={k} className={mode === k ? 'on' : ''} onClick={() => choose(k)}>{l}</button>)}
+      <button className={conditional ? '' : 'on'} onClick={always}>Always</button>
+      <button className={conditional ? 'on' : ''} onClick={() => setPicked(true)}>Conditional</button>
     </div>
-    {mode === 'always' && <div className="tiny">This part is always in the prompt{a.parentOf(n.id) ? ', as long as the section above it is' : ''}.</div>}
-    {mode === 'ai' && <>
-      <JText single value={(aiOnCond ? aiCond.data.condition : n.data.when) || ''} placeholder="the user says their card is lost" variables={variables} hint={false}
-        onChange={(v) => (aiOnCond ? setData(aiCond.id, { condition: v }) : setData(n.id, { when: v }))} />
-      <div className="tiny">Describe the moment in words; type <code>{'{{'}</code> to use a variable. Each message, the AI checks whether it fits.</div>
+    {!conditional && <div className="tiny">This part is always in the prompt{a.parentOf(n.id) ? ', as long as the section above it is' : ''}.</div>}
+    {conditional && <>
+      <div className="ag-group required">
+        <div className="ag-group-h"><b>🔒 Required</b><span>All must be true, or this part is never used</span></div>
+        {required.map(row)}
+        {adders('required')}
+      </div>
+      <div className="ag-group triggers">
+        <div className="ag-group-h"><b>⚡ Triggers</b><span>Any one opens it. None = open whenever Required holds</span></div>
+        {showWhen && <CondRow label="AI decides" onRemove={() => { setWhenGone(true); setData(n.id, { when: '' }) }}>
+          <JText single value={n.data.when || ''} placeholder="the user says their card is lost" variables={variables} hint={false} onChange={(when) => { setWhenGone(false); setData(n.id, { when }) }} />
+        </CondRow>}
+        {triggers.map(row)}
+        {adders('trigger')}
+        {hasTriggers && <KeepOpen data={n.data} onChange={(p) => setData(n.id, p)} />}
+      </div>
     </>}
-    {mode === 'vars' && varCond && <>
-      <Conditions data={{ ...varCond.data, raw: varCond.data.raw ?? (!!varCond.data.expression?.trim() && !varCond.data.conditions?.length) }} onChange={(p) => setData(varCond.id, p)} fields={fieldCatalog(variables)} emptyText="Add a check, e.g. card_status is blocked" />
-      {shared.length > 0 && <div className="tiny">The same check is also used by: {shared.join(', ')}</div>}
-    </>}
-    {mode === 'similarity' && simCond && <>
-      <Examples value={simCond.data.examples} onChange={(examples) => setData(simCond.id, { examples })} />
-      <div className="tiny">Used when the last message is close to one of these examples.</div>
-      <Threshold value={simCond.data.threshold} onChange={(threshold) => setData(simCond.id, { threshold })} />
-    </>}
-    <div className="row between"><span className="tiny">{mode === 'vars' ? 'Checked in code, no AI cost.' : ''}</span><button className="small" onClick={() => a.setEditing(null)}>Done</button></div>
+    <div className="row between"><span className="tiny">Check variables and Word mentioned are code (no AI cost); AI decides and Similarity call a model.</span><button className="small" onClick={() => a.setEditing(null)}>Done</button></div>
   </div>
 }
 
 function Section({ n, depth, a }) {
-  const { childrenOf, setData, add, remove, onEdit, turnOf, editing, setEditing, folded, setFolded, whenOf, variables } = a
+  const { childrenOf, setData, add, remove, turnOf, editing, setEditing, folded, setFolded, whenOf, variables } = a
   const kids = childrenOf(n.id)
   const open = !folded[n.id]
   const when = whenOf(n)
@@ -108,11 +128,10 @@ function Section({ n, depth, a }) {
       <button className="ag-fold" onClick={() => setFolded({ ...folded, [n.id]: open })} title={open ? 'Fold' : 'Open'}>{open ? '▾' : '▸'}</button>
       <span className="ag-hash">{'#'.repeat(Math.min(depth + 2, 6))}</span>
       <input className="ag-title" autoFocus={!n.data.title && !n.data.then} value={n.data.title || ''} placeholder="Section title" onChange={(e) => setData(n.id, { title: e.target.value })} />
-      <button className={`ag-chip ${when ? 'on' : ''} ${editing === n.id ? 'sel' : ''}`} onClick={() => setEditing(editing === n.id ? null : n.id)} title="When is this part used?">
-        {when ? `when ${when}` : 'always'}
+      <button className={`ag-chip ${when ? 'on' : ''} ${editing === n.id ? 'sel' : ''}`} onClick={() => setEditing(editing === n.id ? null : n.id)} title={when ? `when ${when}` : 'When is this part used?'}>
+        <span>{when ? `when ${when}` : 'always'}</span>
       </button>
       {used && <span className="ab-used" title={used}>✓ used</span>}
-      <button className="ag-icon" title="Examples, importance, checks" onClick={() => onEdit(n.id)}>⋯</button>
       <button className="ag-icon" title="Delete section" onClick={() => remove(n.id)}>×</button>
     </div>
     {editing === n.id && <WhenEditor n={n} a={a} />}
@@ -128,16 +147,14 @@ function Section({ n, depth, a }) {
 
 // ── the agent and its arms ───────────────────────────────────────────────────
 const ARMS = [
-  { k: 'prompt', label: 'Prompt', icon: '📝', unit: 'section', x: 17, y: 24 },
-  { k: 'tools', label: 'Tools', icon: '🔧', unit: 'tool', x: 83, y: 24 },
-  { k: 'terms', label: 'Terms', icon: '🔤', unit: 'term', x: 17, y: 76 },
-  { k: 'facts', label: 'Facts', icon: '📌', unit: 'fact', x: 83, y: 76 },
+  { k: 'prompt', label: 'Prompt', icon: '📝', unit: 'section', x: 17, y: 50 },
+  { k: 'tools', label: 'Tools', icon: '🔧', unit: 'tool', x: 83, y: 50 },
 ]
 
 function Graph({ agent, counts, open, setOpen }) {
   return <div className="ag-graph">
     <svg className="ag-lines" viewBox="0 0 100 100" preserveAspectRatio="none">
-      {ARMS.map((r) => <line key={r.k} x1="50" y1="42" x2={r.x} y2={r.y} className={counts[r.k] ? 'on' : 'off'} vectorEffect="non-scaling-stroke" />)}
+      {ARMS.map((r) => <line key={r.k} x1="50" y1="50" x2={r.x} y2={r.y} className={counts[r.k] ? 'on' : 'off'} vectorEffect="non-scaling-stroke" />)}
     </svg>
     <div className="ag-core"><span>🤖</span><b>{agent.data.title || 'Agent'}</b></div>
     {ARMS.map((r) => {
@@ -152,14 +169,14 @@ function Graph({ agent, counts, open, setOpen }) {
 
 const GATE_LABEL = { expression: 'variables', ai: 'AI decides', similarity: 'similarity' }
 
-export default function AgentBuilder({ agent, onAgent, canvas, edit, onEdit, selected, issuesOf, agentTurn, kbById, kbs = [], catalog = [], variables }) {
+export default function AgentBuilder({ onPreview, agent, onAgent, canvas, edit, onEdit, selected, issuesOf, agentTurn, kbById, kbs = [], catalog = [], variables }) {
   const { nodes, edges } = canvas
   const [open, setOpen] = useState('prompt')
   const [editing, setEditing] = useState(null)
   const [folded, setFolded] = useState({})
   const byId = Object.fromEntries(nodes.map((n) => [n.id, n]))
   const of = (type) => nodes.filter((n) => n.type === type)
-  const sections = of('instruction'), tools = of('tool'), glossaries = of('glossary'), facts = of('context_value')
+  const sections = of('instruction'), tools = of('tool')
 
   // Each section sits under the section it requires, or at the top (cycles fall back to the top).
   const parent = {}
@@ -170,20 +187,23 @@ export default function AgentBuilder({ agent, onAgent, canvas, edit, onEdit, sel
   for (const k of Object.keys(parent)) if (!reached.has(k)) { parent[k] = null; walk(k) }
   const childrenOf = (id) => sections.filter((n) => parent[n.id] === id)
 
-  // Condition boxes on a section, with the outer conditions they sit under ("and").
+  // Condition boxes on a section, required or triggers; each with the outer conditions it sits under.
   const condsOf = (id) => edges.filter((e) => e.target === id && byId[e.source]?.type === 'condition').map((e) => byId[e.source])
+  const isTrigger = (cond, id) => edges.some((e) => e.source === cond && e.target === id && e.data?.role === 'trigger')
   const whenOf = (n) => {
-    const parts = []
-    if (n.data.when?.trim()) parts.push(`AI thinks: ${n.data.when.trim()}`)
     const seen = new Set()
-    const up = (c) => {
-      if (seen.has(c.id)) return
+    const words = (c) => {
+      if (seen.has(c.id)) return []
       seen.add(c.id)
-      edges.filter((e) => e.target === c.id && byId[e.source]?.type === 'condition').forEach((e) => up(byId[e.source]))
-      parts.push(condText(c) || (c.data.mode === 'similarity' ? '… (add an example)' : '… (add a check)'))
+      return [...condsOf(c.id).flatMap(words), condText(c) || { similarity: '… (add an example)', ai: '… (describe the situation)', mention: '… (add a word)' }[modeOf(c)] || '… (add a check)']
     }
-    condsOf(n.id).forEach(up)
-    return parts.join(' and ')
+    const required = condsOf(n.id).filter((c) => !isTrigger(c.id, n.id)).flatMap(words)
+    const triggers = [
+      ...(n.data.when?.trim() ? [`AI thinks: ${n.data.when.trim()}`] : []),
+      ...condsOf(n.id).filter((c) => isTrigger(c.id, n.id)).map((c) => words(c).join(' and ')),
+    ]
+    const any = triggers.join(' or ')
+    return [...required, ...(any ? [required.length && triggers.length > 1 ? `(${any})` : any] : [])].join(' and ')
   }
 
   const setData = (id, patch) => edit((c) => ({ ...c, nodes: c.nodes.map((n) => (n.id === id ? { ...n, data: { ...n.data, ...patch } } : n)) }))
@@ -215,9 +235,8 @@ export default function AgentBuilder({ agent, onAgent, canvas, edit, onEdit, sel
     return null
   }
 
-  const a = { nodes, edges, byId, childrenOf, condsOf, whenOf, parentOf: (id) => parent[id], setData, add, remove, edit, onEdit, turnOf, editing, setEditing, folded, setFolded, variables, issuesOf }
-  const terms = glossaries.flatMap((g) => (g.data.terms || []).filter((t) => t.name))
-  const counts = { prompt: sections.length + 1, tools: tools.length, terms: terms.length, facts: facts.length }
+  const a = { nodes, edges, byId, childrenOf, condsOf, isTrigger, whenOf, parentOf: (id) => parent[id], setData, add, remove, edit, turnOf, editing, setEditing, folded, setFolded, variables, issuesOf }
+  const counts = { prompt: sections.length + 1, tools: tools.length }
 
   // When a tool is offered: its gate and the sections it is kept for. Set in the tool's
   // editor ("Offered to the model"); shown here read-only.
@@ -245,7 +264,8 @@ export default function AgentBuilder({ agent, onAgent, canvas, edit, onEdit, sel
   if (open === 'prompt') {
     const top = sections.filter((n) => !parent[n.id])
     panel = <>
-      <div className="ag-p-h"><b>Prompt</b><span className="muted small">Write it in parts. Click “always” on a part to use it only in some situations.</span></div>
+      <div className="ag-p-h"><b>Prompt</b>
+        <button className="ag-preview" onClick={onPreview} title="Type a message and see the prompt it gives">👁 Preview prompt</button></div>
       <div className="ag-sec">
         <div className="ag-h"><span className="ag-fold" /><span className="ag-hash">#</span><span className="ag-title fixed">Role</span><span className="ag-chip fixed">always</span></div>
         <div className="ag-body">
@@ -256,7 +276,7 @@ export default function AgentBuilder({ agent, onAgent, canvas, edit, onEdit, sel
       {top.map((n) => <Section key={n.id} n={n} depth={0} a={a} />)}
       <button className="ag-add" onClick={() => add('instruction')}>+ Section</button>
     </>
-  } else if (open === 'tools') {
+  } else {
     const views = tools.map((t) => ({ ...t, data: toolView(t.data, kbById) }))
     const have = new Set(views.map((t) => t.data.name))
     const offer = catalog.filter((t) => !have.has(t.data.name))
@@ -275,29 +295,6 @@ export default function AgentBuilder({ agent, onAgent, canvas, edit, onEdit, sel
       <div className="ag-lab">Selected ({views.length})</div>
       {views.length > 0 ? <div className="ab-grid">{views.map((t) => card(t, t.data.description || (t.data.kind === 'knowledge' ? 'Say when to search it in 📚 Knowledge' : 'Describe what it does'), useIn(t)))}</div>
         : <div className="tiny">No tools yet. Add one from the row above.</div>}
-    </>
-  } else if (open === 'terms') {
-    const g = glossaries[0]
-    const list = g?.data.terms || []
-    const setTerms = (ts) => setData(g.id, { terms: ts })
-    panel = <>
-      <div className="ag-p-h"><b>Terms</b><span className="muted small">Words the agent should understand. Added to the prompt when they come up.</span></div>
-      {list.map((t, i) => <div key={i} className="ag-kv">
-        <input value={t.name || ''} placeholder="FAST" onChange={(e) => setTerms(list.map((x, k) => (k === i ? { ...x, name: e.target.value } : x)))} />
-        <input value={t.description || ''} placeholder="Instant money transfer between banks" onChange={(e) => setTerms(list.map((x, k) => (k === i ? { ...x, description: e.target.value } : x)))} />
-        <button className="x" title="Remove" onClick={() => setTerms(list.filter((_, k) => k !== i))}>×</button>
-      </div>)}
-      <button className="ag-add" onClick={() => (g ? setTerms([...list, { name: '', description: '', synonyms: '' }]) : add('glossary'))}>+ Term</button>
-    </>
-  } else {
-    panel = <>
-      <div className="ag-p-h"><b>Facts</b><span className="muted small">Always in front of the agent, e.g. today's date or the customer's name.</span></div>
-      {facts.map((f) => <div key={f.id} className="ag-kv">
-        <input value={f.data.name || ''} placeholder="customer_name" onChange={(e) => setData(f.id, { name: e.target.value, title: e.target.value })} />
-        <JText single value={f.data.value || ''} onChange={(v) => setData(f.id, { value: v })} variables={variables} hint={false} placeholder="{{ state.name }}" />
-        <button className="x" title="Remove" onClick={() => remove(f.id, false)}>×</button>
-      </div>)}
-      <button className="ag-add" onClick={() => add('context_value')}>+ Fact</button>
     </>
   }
 

@@ -29,19 +29,12 @@ export function describe(t, titleOf) {
   switch (t.stage || t.event) {
     case 'route': return { name: `Took the path “${t.label || t.route}”`, rows: t.why ? [['Why', t.why]] : [] }
     case 'selection.plan': {
-      const rule = names(t.predicate), sem = names(t.semantic), llm = names(t.llm_check)
-      const n = new Set([...rule, ...sem, ...llm]).size
+      const rule = names(t.predicate), llm = names(t.llm_check)
+      const n = new Set([...rule, ...llm]).size
       return {
-        name: n ? `Picked ${n} instruction${n === 1 ? '' : 's'} to consider` : 'No instruction to consider',
-        rows: [rule.length && ['On by its condition', rule.join(', ')], sem.length && ['Match by similarity', sem.join(', ')],
-          llm.length && ['Asked the AI', llm.join(', ')]].filter(Boolean),
-        note: 'Instructions are narrowed down first, so only the likely ones are checked.',
+        name: n ? `Checking ${n} condition${n === 1 ? '' : 's'}` : 'Nothing to check',
+        rows: [rule.length && ['Checked in code', rule.join(', ')], llm.length && ['Asked the AI', llm.join(', ')]].filter(Boolean),
       }
-    }
-    case 'selection.semantic': {
-      const rs = t.results || []
-      if (!rs.length) return null
-      return { name: 'Similarity search over instructions', rows: rs.map((r) => [titleOf(r.instruction), `${r.relevant ? 'close match' : 'not close'} · score ${r.score}`]) }
     }
     case 'selection.checked': {
       const rs = t.results || []
@@ -60,16 +53,11 @@ export function describe(t, titleOf) {
       return { name: ts.length ? `Tools it may use: ${ts.join(', ')}` : 'No tools this turn', rows: [] }
     }
     case 'reply.step': return t.step > 1 ? { name: `Reply round ${t.step} (after tool results)`, rows: [] } : null
-    case 'glossary': {
-      const terms = (t.terms || []).map((x) => (typeof x === 'string' ? x : x.name || x.term)).filter(Boolean)
-      return terms.length ? { name: `Added ${terms.length} glossary term${terms.length === 1 ? '' : 's'}`, rows: [['Terms', terms.join(', ')]] } : null
-    }
+
     case 'warning': return { name: `Problem in ${t.where || 'a step'} (continued anyway)`, rows: [['Error', t.error || '']] }
     case 'selection.recheck': return { name: 'Re-checked instructions after the tool call', rows: [['After', (t.after_tools || []).join(', ')], ['Checked', names(t.instructions).join(', ')]] }
     case 'progress_message.suppressed': return { name: 'Progress message not shown', rows: [['Text', t.text || '']] }
     case 'summary.done': return { name: `Summarized ${t.removed_messages} older messages`, rows: [['Summary', t.summary || '']] }
-    case 'enrich': return t.cached ? null : { name: `Prepared examples for ${titleOf(t.instruction)}`, rows: [] }
-    case 'active_set.pruned': return (t.evicted || []).length ? { name: `Dropped ${names(t.evicted).join(', ')} (no longer relevant)`, rows: [] } : null
     // Internal bookkeeping with nothing to decide.
     case 'prepared': case 'summary.check': case 'status': case 'model_call': case 'knowledge': case 'node_output': return null
     default: return { name: t.stage || t.event, rows: [] }
@@ -79,7 +67,7 @@ export function describe(t, titleOf) {
 function Row({ s, depth, total, open, toggle, kids, folded, fold }) {
   const timed = s.ms != null && s.kind !== 'event'
   const start = s.start ?? s.end
-  return <div className={`tr-row ${open ? 'open' : ''} ${s.failed ? 'bad' : ''}`} onClick={toggle}>
+  return <div className={`tr-row ${open ? 'open' : ''} ${s.failed ? 'bad' : ''} ${s.said ? 'said' : ''}`} onClick={toggle}>
     <span className="tr-name" style={{ paddingLeft: depth * 14 }}>
       {kids ? <button className="tr-fold" onClick={(e) => { e.stopPropagation(); fold() }}>{folded ? '▸' : '▾'}</button> : <i className="tr-fold" />}
       <span className="tr-type">{TYPE[s.kind]}</span>
@@ -89,17 +77,23 @@ function Row({ s, depth, total, open, toggle, kids, folded, fold }) {
       ? <i style={{ left: `${(start / total) * 100}%`, width: `${Math.max((s.ms / total) * 100, 1)}%` }} />
       : <b style={{ left: `${(start / total) * 100}%` }} />}</span>
     <span className="tr-ms">{timed ? secs(s.ms) : ''}</span>
+    <span className={`tr-at ${s.said ? 'said' : ''}`} title={s.said ? 'Second of the turn its text reached the user' : 'Second of the turn it finished'}>{secs(s.said ? s.said[0].at : s.end)}</span>
   </div>
 }
 
 function Detail({ s }) {
   const [raw, setRaw] = useState(false)
   const facts = [
-    s.model && ['Model', s.model], s.tokens && ['Tokens', s.tokens], s.ms != null && s.kind !== 'event' && ['Took', secs(s.ms)],
+    s.model && ['Model', s.model], s.tokens && ['Tokens', s.tokens],
+    s.ms != null && s.kind !== 'event' && ['Took', secs(s.ms)],
     ['At', `${secs(s.start ?? s.end)} after the message`],
   ].filter(Boolean)
   return <div className="tr-detail">
     {s.note && <p className="muted">{s.note}</p>}
+    {s.said?.map((x, i) => <div key={`u${i}`} className="tr-said">
+      <div className="tr-lab">{x.progress ? 'Progress message' : 'Sent to the user'} · reached them {secs(x.at)} after the message{x.streamed ? ' (first word)' : ''}</div>
+      <pre>{x.text}</pre>
+    </div>)}
     {s.rows?.length > 0 && <dl>{s.rows.map(([k, v], i) => <div key={i}><dt>{k}</dt><dd>{v}</dd></div>)}</dl>}
     {s.input != null && <><div className="tr-lab">Input</div><pre>{pretty(s.input)}</pre></>}
     {s.output != null && <><div className="tr-lab">Output</div><pre>{pretty(s.output)}</pre></>}
@@ -113,6 +107,13 @@ export default function TraceView({ turn, ms, titleOf }) {
   const [open, setOpen] = useState(null)
   const [folded, setFolded] = useState({})
   const spans = turn.spans.map((s, i) => ({ ...s, i, start: Math.max(0, s.end - (s.kind === 'event' ? 0 : s.ms || 0)) }))
+  // Each text the user got goes on the step that produced it: the latest model call of its box that had
+  // started by then (a streamed reply, a progress message), else the box itself (a Replies box).
+  for (const x of turn.said || []) {
+    const started = (k) => spans.filter((s) => s.kind === k && s.node === x.node && s.start <= x.at + 5).sort((a, b) => b.start - a.start)[0]
+    const host = started('llm') || started('box')
+    if (host) (host.said ??= []).push(x)
+  }
   const total = Math.max(ms || 0, ...spans.map((s) => s.end), 1)
   const boxes = spans.filter((s) => s.kind === 'box').sort((a, b) => (a.order ?? a.start) - (b.order ?? b.start))
   const boxIds = new Set(boxes.map((b) => b.node))
@@ -131,12 +132,12 @@ export default function TraceView({ turn, ms, titleOf }) {
   return <details className="trace-box">
     <summary>
       <span>Trace</span><b>{secs(ms)}</b>
-      {turn.firstWord != null && <span>first word {secs(turn.firstWord)}</span>}
+      {turn.firstReply != null && <span title="When the user first saw something: a progress message, a reply or its first streamed word">first reply {secs(turn.firstReply)}</span>}
       <span>{llm} LLM call{llm === 1 ? '' : 's'}</span>
       {tools > 0 && <span>{tools} tool call{tools === 1 ? '' : 's'}</span>}
     </summary>
     <div className="tr-list">
-      <div className="tr-row tr-head"><span>Step · click for details</span><span>Timeline</span><span>Time</span></div>
+      <div className="tr-row tr-head"><span>Step · click for details</span><span>Timeline</span><span>Time</span><span className="tr-at">At</span></div>
       {top.flatMap((s) => row(s, 0, s.kind === 'box' ? children(s) : []))}
     </div>
   </details>

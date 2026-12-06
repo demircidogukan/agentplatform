@@ -3,7 +3,7 @@
     data/projects/<id>.json   the project document
     data/models.json          the shared model list every project picks from
     data/secrets/_models.json {model_id: api_key}, never sent to the browser
-    data/runtime/<id>/        caches (instruction enrichment)
+    data/runtime/<id>/        caches
     data/checkpoints.db       conversations (LangGraph checkpointer)
     data/requests.db          request log
     data/kbs/, data/tests/    knowledge-base metadata, test scenarios and runs
@@ -133,7 +133,7 @@ def new_project(name: str, interactive: bool = True) -> Project:
         return next((m.id for kind in kinds for m in models if m.kind == kind), None)
 
     chat = first("chat")
-    engine = {"relevance": first("decision", "chat"), "summarizer": chat, "enrichment": chat,
+    engine = {"relevance": first("decision", "chat"), "summarizer": chat,
               "progress": chat, "embedding": first("embedding")}
     flow = Canvas(
         nodes=[

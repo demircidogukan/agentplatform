@@ -47,13 +47,14 @@ app/
   migrations.py       every upgrade of old saved data (projects, model list, knowledge bases)
   schema.py           project document: flow canvas, model profiles, shared value types
   templating.py       Jinja (state, args, today…; normalize, digits, add_days, to_date)
+  preview.py          prompt preview: what an Agent box would send, without replying
   nodes/              one folder per box type; adding a type = adding a folder
     base.py           FlowNode / CanvasBox base classes, shared helpers
     __init__.py       registry: finds flow/<type>/node.py and canvas/<type>/node.py (each exports NODE)
     flow/<type>/      flow boxes: state, agent, llm, router, set_state, human_input, replies, response
                       node.py = settings (Data), graph part (compile), checks (validate)
-      agent/canvas.py an Agent box's canvas → Instructions, Links, glossary, tools
-    canvas/<type>/    boxes inside an agent: instruction, condition, tool, glossary, context_value
+      agent/canvas.py an Agent box's canvas → Instructions, Links, tools
+    canvas/<type>/    boxes inside an agent: instruction, condition, tool
       tool/runtime.py tools at run time (mock cases, HTTP, Python, MCP, knowledge search)
   compiler/
     build.py          project → StateGraph: compiles each box's part and wires the connections
@@ -100,9 +101,17 @@ declare a variable with that name. `var_changes` leaves it out.
   `Customer tier: {{ state.tier }}. {{ state.user_message }}`; it too defaults to `{{ state.user_message }}`. The history keeps the real
   message, and the instruction engine picks instructions and tools from the real one.
 - `agent` models: the conversation model and every engine role (`engine_models`: relevance, summarizer,
-  enrichment, progress, embedding) are picked from the shared model list. There are no built-in fallbacks;
-  an empty role is a validation error. With a Decisions model for relevance, reasoning level `max` judges
-  instructions one by one with the conversation model.
+  progress, embedding) are picked from the shared model list. There are no built-in fallbacks;
+  an empty role is a validation error. Either kind of model for relevance (a Decisions model, or an LLM) judges all
+  instructions of a turn in one request.
+- `agent` history: once it passes ~32k tokens, LangChain's `SummarizationMiddleware` with our prompt (the summarizer
+  model) replaces the older messages with one summary message at the start of the conversation
+  (`app/nodes/flow/agent/summary.py`). It is part of the shared history, so every agent sees it; the chat
+  and the API leave it out.
+- `agent` "Conversation history" (`history`): `shared` (default) reads the conversation as the user sees it,
+  every box's messages included. `own` reads only the turns that agent answered: each turn adds the user's
+  message to its own history (kept in its session, summarized on its own), and only what it says goes into
+  the conversation.
 
 ### Box outputs
 
@@ -124,8 +133,9 @@ a Set variables box (`copy`, or a formula). Tools still update variables themsel
 
 ## Agent canvas boxes
 
-`instruction` (when / then, importance, priority), `condition` (expression in code, or AI-judged),
-`tool` (mock), `glossary`, `context_value`. Edges: instruction–tool = uses; condition→instruction = only when;
+`instruction` (when / then, `keep_open` / `keep_turns`), `condition` (expression in code, AI-judged, `mention`: the message contains one of its words, or similarity),
+`tool` (mock). Edges: instruction–tool = uses; condition→instruction = required (only while it holds), or with `data.role: "trigger"` one of its triggers
+(any one opens it; the instruction's `when` is a trigger too);
 instruction→instruction = `data.kind` of `triggers` / `requires` (default) / `blocks` / `overrides`.
 
 ## Names (Parlant → here)
@@ -133,17 +143,11 @@ instruction→instruction = `data.kind` of `triggers` / `requires` (default) / `
 | Parlant | instruction_engine |
 |---|---|
 | guideline / rule (condition, content) | `Instruction` (`when`, `then`) |
-| weight | `importance` (low / normal / high) |
-| effort | `reasoning_level` |
-| signals / anti_signals | `trigger_examples` / `non_trigger_examples` |
-| indexing | enrichment |
-| recall | semantic prefilter |
 | rank / Jev decision | relevance check (per instruction / batch) |
-| discovered set | active set |
+| discovered set | kept-open triggers (`keep_open`) |
 | entailment / dependency / exclusion / priority | `triggers` / `requires` / `blocks` / `overrides` |
 | preamble | progress message |
-| compaction | history summary |
-| `Term`, `ContextVariable` | `GlossaryTerm`, `ContextValue` |
+| compaction | LangChain `SummarizationMiddleware` (added by the Agent box) |
 
 ## API
 
@@ -152,4 +156,9 @@ instruction→instruction = `data.kind` of `triggers` / `requires` (default) / `
 - `POST /api/v1/agents/{id}/chat` `{conversation_id?, message?, state?, trace_id?, stream?}`:
   no `conversation_id` starts one (no message = the flow speaks first). `stream: true` → Server-Sent Events:
   `start`, `node`, `token`, `message`, `tool`, `trace`, `done`, `error` (see `app/runtime/runner.py`).
+- `POST /api/projects/{id}/agents/{box}/preview` `{project?, message, state?, assume?}`: the prompt an
+  Agent box would send (`app/preview.py`). No model is called: variable and word checks run in code, AI and
+  similarity checks are false unless `assume` (`{box id: true/false}`) says otherwise. Nothing is stored.
+- Test chat turns (`X-Source: studio`) also stream a `trace` event `sent` per agent model call (`system`,
+  `messages`, `tools`). Other callers don't get it, and it is not written to the request log.
 - `GET /api/v1/agents/{id}/conversations/{conversation_id}`

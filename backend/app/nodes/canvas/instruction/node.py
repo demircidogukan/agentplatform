@@ -4,23 +4,20 @@ from typing import Literal
 
 from pydantic import Field
 
-from instruction_engine import Importance, Instruction
+from instruction_engine import Instruction
 
 from ....schema import Loose, Node
 from ....templating import check_syntax
 from ...base import CanvasBox
 
-_IMPORTANCE = {"low": Importance.LOW, "normal": Importance.NORMAL, "high": Importance.HIGH}
-
-
 class InstructionData(Loose):
     title: str = ""
     when: str = ""
     then: str = ""
-    importance: Literal["low", "normal", "high"] = "normal"
-    priority: int = 0
-    trigger_examples: list[str] = Field(default_factory=list)
-    non_trigger_examples: list[str] = Field(default_factory=list)
+    # After a trigger held (`when`, or a condition connected as a trigger): open only for
+    # that message, for `keep_turns` more, or for the rest of the conversation.
+    keep_open: Literal["turn", "turns", "conversation"] = "turn"
+    keep_turns: int = Field(3, ge=1)
 
 
 class InstructionBox(CanvasBox):
@@ -29,18 +26,16 @@ class InstructionBox(CanvasBox):
 
     def contribute(self, out, box: Node) -> None:
         d = InstructionData.model_validate(box.data)
-        if not (d.when.strip() or d.then.strip()):
-            return
+        # Empty boxes count too: a heading with only sub-sections still gates them.
         out.by_id[box.id] = Instruction(
             id=box.id, title=d.title or None, when=d.when.strip() or None, then=d.then.strip() or None,
-            importance=_IMPORTANCE[d.importance], priority=d.priority,
-            trigger_examples=[s for s in d.trigger_examples if s.strip()],
-            non_trigger_examples=[s for s in d.non_trigger_examples if s.strip()],
+            keep_open={"turn": 0, "turns": d.keep_turns, "conversation": None}[d.keep_open],
         )
 
     def validate(self, c, box: Node, data: InstructionData) -> None:
-        if not (box.data.get("when") or box.data.get("then")):
-            c.warn("Empty instruction: it is ignored", box.id)
+        connected = any(box.id in (e.source, e.target) for e in c.canvas.edges)
+        if not (box.data.get("when") or box.data.get("then") or connected):
+            c.warn("Empty instruction: it does nothing", box.id)
         # title / when / then are Jinja, rendered each turn with the variables.
         for label, text in (("Title", data.title), ("When", data.when), ("Then", data.then)):
             if (msg := check_syntax(text)):

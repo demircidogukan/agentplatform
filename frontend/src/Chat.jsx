@@ -3,6 +3,7 @@ import { api, streamChat } from './api.js'
 import { USER_MESSAGE, parseDefault } from './logic.js'
 import StatePanel from './StatePanel.jsx'
 import TraceView, { callName, describe } from './Trace.jsx'
+import SentButton from './SentView.jsx'
 
 const show = (v) => (typeof v === 'string' ? v : JSON.stringify(v))
 const short = (s, n = 160) => (s && s.length > n ? s.slice(0, n) + '…' : s)
@@ -13,7 +14,7 @@ function pretty(text) {
 
 // One turn's record, handed to the canvas so it can light up the boxes that ran.
 function newTurn() {
-  return { flow: {}, routes: {}, agents: {}, trace: [], spans: [], firstWord: null, ms: null }
+  return { flow: {}, routes: {}, agents: {}, trace: [], sent: [], spans: [], said: [], firstWord: null, firstReply: null, ms: null }
 }
 
 function agentOf(turn, node) {
@@ -81,6 +82,12 @@ export default function Chat({ project, variables, setVariables, titleOf, before
     const at = () => performance.now() - started
     const span = (x) => { turn.spans.push({ ...x, end: at() }) }
     const calls = {}
+    // Every text that reached the user, with when: the trace marks the step that produced it.
+    const streams = {}
+    const said = (x) => {
+      if (turn.firstReply == null) turn.firstReply = x.at
+      turn.said.push(x)
+    }
     const onEvent = (ev) => {
       switch (ev.type) {
         case 'start':
@@ -96,6 +103,8 @@ export default function Chat({ project, variables, setVariables, titleOf, before
         }
         case 'token':
           if (turn.firstWord == null) turn.firstWord = at()
+          if (!streams[ev.id]) said(streams[ev.id] = { node: ev.node, at: at(), text: '', streamed: true })
+          streams[ev.id].text += ev.text
           patch((xs) => {
             const i = xs.findIndex((x) => x.draft && x.id === ev.id)
             if (i >= 0) xs[i] = { ...xs[i], text: xs[i].text + ev.text }
@@ -103,7 +112,13 @@ export default function Chat({ project, variables, setVariables, titleOf, before
             return xs
           })
           break
-        case 'message':
+        case 'message': {
+          // The final text of a streamed reply closes it; otherwise the message arrives whole.
+          const progress = ev.kind === 'progress'
+          const open = turn.said.findLast((x) => x.streamed && !x.closed && x.node === ev.node)
+          if (open) Object.assign(open, { closed: true, text: ev.text, progress })
+          else said({ node: ev.node, at: at(), text: ev.text, progress })
+          onTurn({ ...turn, live: true })
           patch((xs) => {
             let i = -1
             for (let k = xs.length - 1; k >= 0; k--) if (xs[k].draft && xs[k].node === ev.node) { i = k; break }
@@ -113,6 +128,7 @@ export default function Chat({ project, variables, setVariables, titleOf, before
             return xs
           })
           break
+        }
         case 'tool':
           if (ev.phase === 'call') {
             agentOf(turn, ev.node).tools.add(ev.name)
@@ -132,6 +148,7 @@ export default function Chat({ project, variables, setVariables, titleOf, before
           onTurn({ ...turn, live: true })
           break
         case 'trace': {
+          if (ev.event === 'sent') { turn.sent.push(ev); break }
           turn.trace.push(ev)
           if (ev.event === 'model_call') {
             span({ kind: ev.route?.startsWith('embedding') ? 'embed' : 'llm', node: ev.node, name: callName(ev.route), model: ev.model, ms: ev.ms,
@@ -154,6 +171,8 @@ export default function Chat({ project, variables, setVariables, titleOf, before
         }
         case 'done': {
           turn.ms = ev.ms
+          // A reply that was neither streamed nor sent as a message reaches the user with the result.
+          if (turn.firstReply == null && ev.messages.some((m) => m.role === 'assistant')) turn.firstReply = at()
           setVars(ev.vars)
           setWaiting(ev.waiting || null)
           setChanges(ev.var_changes || {})
@@ -173,7 +192,8 @@ export default function Chat({ project, variables, setVariables, titleOf, before
           break
         }
         case 'error':
-          patch((xs) => [...xs.filter((x) => !x.draft), { kind: 'error', text: ev.message, issues: ev.issues }])
+          patch((xs) => [...xs.filter((x) => !x.draft), { kind: 'error', text: ev.message, issues: ev.issues },
+            ...(turn.sent.length ? [{ kind: 'turn', turn, ms: turn.ms }] : [])])
           if (ev.issues) onIssues(ev.issues)
           break
         default:
@@ -241,7 +261,7 @@ function ChatItem({ x, titleOf }) {
       {x.vars && Object.keys(x.vars).length > 0 && <div className="tiny">sets {Object.entries(x.vars).map(([k, v]) => `${k} = ${show(v)}`).join(', ')}</div>}
     </details>
     case 'waiting': return <div className="routechip">✋ {titleOf(x.node)} waits for your answer</div>
-    case 'turn': return <TraceView turn={x.turn} ms={x.ms} titleOf={titleOf} />
+    case 'turn': return <div className="sv-turn"><SentButton sent={x.turn.sent} titleOf={titleOf} /><TraceView turn={x.turn} ms={x.ms} titleOf={titleOf} /></div>
     case 'error': return <div className="error-box">⚠ {x.text}{x.issues && <ul>{x.issues.filter((i) => i.level === 'error').slice(0, 6).map((i, k) => <li key={k}>{i.node ? `${titleOf(i.node)}: ` : ''}{i.message}</li>)}</ul>}</div>
     default: return null
   }
