@@ -30,7 +30,6 @@ export const api = {
   deleteProject: (id) => call('DELETE', `/api/projects/${id}`),
   validate: (id, project) => call('POST', `/api/projects/${id}/validate`, project),
   conversation: (id, cid) => call('GET', `/api/v1/agents/${id}/conversations/${cid}`),
-  publicChat: (id, body) => call('POST', `/api/v1/agents/${id}/chat`, body),
 
   // the shared model list
   models: () => call('GET', '/api/models'),
@@ -52,12 +51,6 @@ export const api = {
   // tools
   mcpTools: (server) => call('POST', '/api/mcp/tools', server),
   tryPython: (body) => call('POST', '/api/tools/python/try', body),
-
-  // API page, request log
-  apiInfo: (id) => call('GET', `/api/projects/${id}/api-info`),
-  toolApi: (id) => call('GET', `/api/projects/${id}/tool-api`),
-  requests: (id, params) => call('GET', `/api/projects/${id}/requests?${q(params)}`),
-  conversationLog: (id, cid) => call('GET', `/api/projects/${id}/conversations/${cid}`),
 
   // scenario tests
   tests: (id) => call('GET', `/api/projects/${id}/tests`),

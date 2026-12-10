@@ -1,14 +1,13 @@
-"""Pure helpers: runner event translation, test-scenario checks, knowledge file parsing, tool contracts."""
+"""Pure helpers: runner event translation, test-scenario checks, knowledge file parsing."""
 
 from __future__ import annotations
 
 import pytest
 from langchain_core.messages import AIMessageChunk
 
-from app import knowledge, tool_spec
+from app import knowledge
 from app.runtime.runner import Runtime
 from app.testing import _check, clean_scenario
-from tests.conftest import node, simple_agent_project
 
 
 # ── runner._translate ────────────────────────────────────────────────────────
@@ -99,22 +98,6 @@ def test_build_filter():
                                 {"field": "skip", "op": "eq", "value": ""}], {"c": {"type": "text"}})
     assert len(f.must) == 2 and f.must_not is None
     assert knowledge.build_filter([], {}) is None
-
-
-# ── tool_spec ────────────────────────────────────────────────────────────────
-
-def test_tool_contract_from_mock_tool():
-    canvas = {"nodes": [node("t", "tool", name="get_balance", kind="mock", description="Balance",
-                             parameters=[{"name": "account", "type": "string"}],
-                             cases=[{"label": "found", "when": "args.account == '1'", "output": '{"balance": 10}',
-                                     "set_state": [{"variable": "seen", "action": "set", "input": True}]},
-                                    {"label": "missing", "output": '{"error": "no account"}'}])], "edges": []}
-    p = simple_agent_project("spec", canvas=canvas, variables=[{"name": "seen", "type": "boolean"}]).model_dump(mode="json")
-    [tool] = tool_spec.analyze(p)
-    assert tool["name"] == "get_balance"
-    doc = tool_spec.openapi(p)
-    assert "/tools/get_balance" in doc["paths"]
-    assert "get_balance" in tool_spec.markdown(p)
 
 
 def test_diagnosis_prompt_names_every_box_type():

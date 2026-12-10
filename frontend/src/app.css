@@ -5,6 +5,59 @@
 .fnode-err.soft { background: var(--warn-50); color: var(--warn); }
 .fnode-err div + div { margin-top: 2px; }
 .agent-counts { display: flex; flex-wrap: wrap; gap: 4px; }
+
+/* The Agent box: a card like the other boxes, holding a ring of the parts one message goes through
+   (nodes/flow/agent). */
+.agent-ring .ring { display: block; overflow: visible; margin: 0 auto; }
+/* Each slice: an outline (.edge, a bit wider, the slice's dark shade) under a filled band. */
+.agent-ring .edge { fill: none; stroke: var(--sd); stroke-width: 36; }
+.agent-ring .band { fill: none; stroke: var(--sl); stroke-width: 33; transition: stroke .2s; }
+.agent-ring .bridge-edge { fill: none; stroke-width: 36; }
+.agent-ring .bridge-band { fill: none; stroke-width: 33; }
+.agent-ring .slice-label { font-size: 11.5px; font-weight: 800; fill: var(--sd); pointer-events: none; letter-spacing: .03em; }
+.agent-ring .slice-select { --sl: #e4e0fb; --sm: #b3abef; --s: #6d5fd3; --sd: #4b3fb0; }
+.agent-ring .slice-prompt { --sl: #eceef2; --sm: #c3c8d1; --s: #5f6775; --sd: #3d4450; }
+.agent-ring .slice-reply { --sl: #d9f2e5; --sm: #93d6b3; --s: #1f9d63; --sd: #157548; }
+.agent-ring .slice-tools { --sl: #fbecd2; --sm: #f0c27a; --s: #d98a12; --sd: #9a5f06; }
+.agent-ring .slice:hover .band { stroke: var(--sm); }
+.agent-ring .edge { transition: stroke .2s, stroke-width .2s; }
+/* Working now: the inside stays light, only the rim lights up and glows. Done this turn: a firmer rim. */
+.agent-ring .slice.seen .edge { stroke: var(--s); }
+.agent-ring .slice.on .edge { stroke: var(--s); stroke-width: 41; filter: drop-shadow(0 0 3px var(--s)) drop-shadow(0 0 6px var(--s)); }
+.agent-ring .slice { cursor: pointer; }
+.agent-ring .think-core { --sl: #dcebf8; --sm: #9cc6ea; --s: #2f7fc1; --sd: #1d5e95; cursor: pointer; }
+.agent-ring .core { fill: var(--sl); stroke: var(--sd); stroke-width: 2; transition: fill .2s; }
+.agent-ring .core { transition: stroke .2s, stroke-width .2s; }
+.agent-ring .think-core:hover .core { fill: var(--sm); }
+.agent-ring .think-core.seen .core { stroke: var(--s); stroke-width: 2.5; }
+.agent-ring .think-core.on .core { stroke: var(--s); stroke-width: 4; filter: drop-shadow(0 0 3px var(--s)) drop-shadow(0 0 6px var(--s)); }
+.agent-ring .core-label { font-size: 12.5px; font-weight: 800; fill: var(--sd); pointer-events: none; }
+.agent-ring .core-sub { font-size: 9px; fill: var(--sd); opacity: .8; pointer-events: none; }
+.agent-ring .core-sub.warn { fill: var(--err); opacity: 1; }
+.agent-ring .flow-arrow { fill: none; stroke: #9aa0aa; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; pointer-events: none; }
+.agent-ring .arrow-tip { fill: #9aa0aa; }
+.agent-ring .flow-arrow.seen { stroke: #5f6775; }
+.agent-ring .arrow-tip-seen { fill: #5f6775; }
+.agent-ring .flow-arrow.on { stroke: #2b2f36; stroke-width: 2.4; }
+.agent-ring .arrow-tip-on { fill: #2b2f36; }
+.agent-ring .ring-wrap { position: relative; }
+.agent-ring .react-flow__handle.exit-dot { width: 13px; height: 13px; border-color: #6d5fd3; background: #e4e0fb; z-index: 3; }
+.agent-ring .react-flow__handle.exit-dot.taken { background: #6d5fd3; box-shadow: 0 0 0 4px rgba(109, 95, 211, .3); }
+.exit-row { border: 1px solid var(--line-2); border-left: 3px solid #6d5fd3; border-radius: var(--r); padding: 8px; margin-bottom: 8px; display: grid; gap: 6px; }
+.exit-box { margin-bottom: 12px; }
+.exit-h { display: flex; align-items: baseline; justify-content: space-between; margin-bottom: 2px; }
+.exit-h b { font-size: 12.5px; }
+.exit-h .link { background: none; border: 0; color: #6d5fd3; font-weight: 700; font-size: 12px; cursor: pointer; padding: 0; }
+.exit-h .link:hover { text-decoration: underline; }
+.exit-name { display: flex; gap: 6px; align-items: center; }
+.exit-name input { flex: 1; min-width: 0; font-weight: 600; }
+.exit-del { background: none; border: 0; color: var(--text-2); font-size: 16px; line-height: 1; cursor: pointer; padding: 2px 4px; }
+.exit-del:hover { color: var(--err); }
+.exit-when { display: flex; gap: 6px; align-items: center; min-width: 0; }
+.exit-when select { flex: 1; min-width: 0; }
+.exit-times { display: flex; align-items: center; gap: 4px; font-size: 12px; white-space: nowrap; }
+.exit-times input { width: 56px; }
+
 .open-canvas { min-height: 26px; font-size: 12px; justify-self: start; padding: 0 10px; border-radius: var(--r-pill);
   background: var(--brand-50); border-color: var(--brand-200); color: var(--brand-hover); }
 .open-canvas:hover:not(:disabled) { background: var(--brand-100); border-color: var(--brand); }
@@ -53,6 +106,13 @@ header .io-btn.danger { color: var(--err); }
 .more-box { margin-top: 6px; border-top: 1px solid var(--line-2); padding-top: 10px; }
 .more-box summary { cursor: pointer; font-weight: 700; margin-bottom: 10px; }
 .more-box summary small { font-weight: 400; color: var(--text-3); margin-left: 4px; }
+/* The agent's Reply part: how phone calls listen and speak (nodes/flow/agent). */
+.phone-voice { margin-bottom: 12px; }
+.phone-voice .check { margin-bottom: 10px; white-space: normal; }
+.slider-row { display: flex; align-items: center; gap: 8px; }
+.slider-row input { flex: 1; min-width: 0; border: 0; padding: 0; background: transparent; box-shadow: none; accent-color: var(--brand); cursor: pointer; }
+.slider-row input:focus-visible { outline: 2px solid var(--brand-200); }
+.slider-row span { font-size: 12px; min-width: 56px; text-align: right; font-variant-numeric: tabular-nums; color: var(--text-2); }
 button.wide { width: 100%; min-height: 38px; }
 .case-h input { min-height: 28px; }
 .step small { font-weight: 400; }
@@ -329,3 +389,8 @@ button.ag-chip:hover:not(:disabled) { border-color: #f59e0b; color: #92400e; }
 .sv-call { font-family: var(--mono, monospace); font-size: 12px; }
 .sv-open { justify-self: start; align-self: flex-start; min-height: 28px; font-size: 12px; }
 .sv-turn { display: flex; flex-direction: column; gap: 4px; }
+
+.focus-h { display: flex; align-items: baseline; justify-content: space-between; margin-bottom: 4px; }
+.focus-h b { font-size: 14px; }
+.focus-h .link { background: none; border: 0; color: var(--text-2); font-size: 12px; cursor: pointer; padding: 0; }
+.focus-h .link:hover { color: var(--ink); text-decoration: underline; }

@@ -44,13 +44,16 @@ class FlowBuilder:
         self.targets: dict[str, list[tuple[str | None, str]]] = {}
         for e in project.flow.edges:
             if e.source in self.nodes and e.target in self.nodes:
-                box = FLOW_NODES.get(self.nodes[e.target].type)
-                target = box.target(e.target, e.targetHandle) if box else e.target
-                self.targets.setdefault(e.source, []).append((e.sourceHandle, target))
+                self.targets.setdefault(e.source, []).append((e.sourceHandle, self.landing(e)))
         entry = next(n for n in project.flow.nodes if n.type == "state")
         self.entry = entry
         self.state_data = StateData.model_validate(entry.data)
         self.var_types = {v.name: v.type for v in self.state_data.variables}
+
+    def landing(self, e: Any) -> str:
+        """The graph node a connection lands on (a Replies row, an Ask box's wait…)."""
+        box = FLOW_NODES.get(self.nodes[e.target].type)
+        return box.target(e.target, e.targetHandle) if box else e.target
 
     def next_of(self, node_id: str, handle: str | None = None) -> list[str]:
         return [t for h, t in self.targets.get(node_id, []) if handle is None or h == handle]

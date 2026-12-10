@@ -169,9 +169,11 @@ function Graph({ agent, counts, open, setOpen }) {
 
 const GATE_LABEL = { expression: 'variables', ai: 'AI decides', similarity: 'similarity' }
 
-export default function AgentBuilder({ onPreview, agent, onAgent, canvas, edit, onEdit, selected, issuesOf, agentTurn, kbById, kbs = [], catalog = [], variables }) {
+// `part` = 'prompt' or 'tools' when one slice of the Agent box was clicked: only that list shows.
+export default function AgentBuilder({ part = null, onPreview, agent, onAgent, canvas, edit, onEdit, selected, issuesOf, agentTurn, kbById, kbs = [], catalog = [], variables }) {
   const { nodes, edges } = canvas
-  const [open, setOpen] = useState('prompt')
+  const [open, setOpen] = useState(part || 'prompt')
+  const whole = !part  // opened from the ring: only the part clicked
   const [editing, setEditing] = useState(null)
   const [folded, setFolded] = useState({})
   const byId = Object.fromEntries(nodes.map((n) => [n.id, n]))
@@ -300,7 +302,8 @@ export default function AgentBuilder({ onPreview, agent, onAgent, canvas, edit, 
 
   return <div className="agent-builder">
     <div className="ag-wrap">
-      <Graph agent={agent} counts={counts} open={open} setOpen={(k) => { if (k !== open) onEdit(null); setOpen(k); setEditing(null) }} />
+      {whole ? <Graph agent={agent} counts={counts} open={open} setOpen={(k) => { if (k !== open) onEdit(null); setOpen(k); setEditing(null) }} />
+        : null}
       <div className="ag-panel">{panel}</div>
     </div>
   </div>

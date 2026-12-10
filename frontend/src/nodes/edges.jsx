@@ -5,6 +5,7 @@ import { BaseEdge, EdgeLabelRenderer, getBezierPath, getSmoothStepPath, useReact
 export const EDGE_KINDS = {
   next: { label: '', color: '#808086', help: 'Runs next' },
   route: { label: '', color: '#d97706', help: 'Runs when the router picks this route' },
+  exit: { label: '', color: '#6d5fd3', help: 'Leaves from the agent’s Select slice, before it answers, when its condition holds (set in the agent’s editor)' },
   uses: { label: 'uses', color: '#10b981', help: 'The instruction may call this tool' },
   only_when: { label: 'only when', color: '#f59e0b', help: 'The instruction applies only while the condition holds' },
   and: { label: 'and', color: '#f59e0b', help: 'The lower condition counts only while the upper one holds too' },

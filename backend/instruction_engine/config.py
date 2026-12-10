@@ -16,7 +16,7 @@ OPENROUTER_URL = "https://openrouter.ai/api/v1"
 @dataclass
 class Route:
     model: str
-    reasoning: str | None = None  # `reasoning.effort` sent to the provider; None = don't send
+    reasoning: str | None = None  # `reasoning.effort` sent to the provider; "none" = thinking off; None = don't send
     provider: dict[str, Any] | None = None  # OpenRouter provider-routing preferences
     temperature: float | None = None
     # OpenAI-compatible endpoint; None = the client's default (OpenRouter).
@@ -36,10 +36,6 @@ class ModelRoutes:
     # None = fall back to the per-instruction fan-out above.
     batch_relevance: str | None = "~typesafe/jev-latest"
     batch_relevance_key: str | None = None  # None = the client's key
-    # One sentence shown before tools run when the reply model wrote none.
-    progress: Route = field(
-        default_factory=lambda: Route("openai/gpt-oss-20b:nitro", reasoning="low", provider={"sort": "latency"})
-    )
     # Embeddings for similarity checks.
     embedding: Route = field(default_factory=lambda: Route("openai/text-embedding-3-small"))
 
@@ -53,9 +49,6 @@ class Settings:
     # Relevance thresholds
     relevance_score_threshold: int = 4
     batch_probability_threshold: float = 0.5
-    # Progress messages before tools: "encourage", "discourage", "passthrough"
-    progress_mode: str = "encourage"
-    progress_interval_seconds: float = 15.0
-    # If the reply model calls tools without any text, write one sentence with the
-    # `progress` route so something is always shown before tools run.
-    progress_fallback: bool = True
+    # Show a tool's own text ("progress_text" in its metadata) before it runs. The model
+    # itself never writes one: it calls tools silently. False when no one is listening.
+    progress_messages: bool = True

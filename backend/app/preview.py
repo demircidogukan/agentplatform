@@ -49,7 +49,7 @@ async def preview_prompt(project: Project, agent_id: str, body: PreviewRequest) 
         return render(data.description, base_context(ctx.vars))
 
     settings = Settings(max_steps=data.max_steps,
-                        progress_mode=data.progress_messages if project.interactive else "discourage")
+                        progress_messages=project.interactive)
     engine = InstructionMiddleware(instructions=behavior.instructions, links=behavior.links,
                                    agent_name=data.name or "Assistant", agent_description=describe,
                                    settings=settings, llm=LLMClient(ModelRoutes()),  # never called, see below

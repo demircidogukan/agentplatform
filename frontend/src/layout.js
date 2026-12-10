@@ -64,10 +64,18 @@ export function flowLayout(nodes, edges, measured = {}) {
   const children = (id) => [...new Set(links.filter((e) => e.source === id && parent[e.target] === id)
     .sort((a, b) => dot(a) - dot(b)).map((e) => e.target))]
 
+  // An Agent's reply runs straight down from its bottom dot to the Response bar, and what follows its
+  // Select dot leaves from the left. So the boxes after an Agent go wholly left of its middle, with a
+  // free lane under it for the reply line; the span stays centred, so the right half is kept empty.
+  const LANE = 40
+  const sideways = (id) => byId[id].type === 'agent'
+  const used = (kids) => kids.reduce((sum, k) => sum + span[k], 0) + GAP_X * Math.max(0, kids.length - 1)
+
   const span = {}
   const spanOf = (id) => {
     const kids = children(id)
-    const below = kids.reduce((sum, k) => sum + spanOf(k), 0) + GAP_X * Math.max(0, kids.length - 1)
+    kids.forEach(spanOf)
+    const below = !kids.length ? 0 : sideways(id) ? 2 * (used(kids) + GAP_X + LANE / 2) : used(kids)
     return (span[id] = Math.max(width(id), below))
   }
 
@@ -79,8 +87,8 @@ export function flowLayout(nodes, edges, measured = {}) {
   const place = (id, left) => {
     out[id] = { x: left + (span[id] - width(id)) / 2, y: top[depth[id]] }
     const kids = children(id)
-    const used = kids.reduce((sum, k) => sum + span[k], 0) + GAP_X * Math.max(0, kids.length - 1)
-    let x = left + (span[id] - used) / 2
+    const middle = left + span[id] / 2
+    let x = sideways(id) ? middle - LANE / 2 - GAP_X - used(kids) : middle - used(kids) / 2
     for (const k of kids) { place(k, x); x += span[k] + GAP_X }
   }
   let left = 0

@@ -76,7 +76,7 @@ def test_engine_client_uses_only_listed_models():
     picks = EngineModels(**{**ENGINE_MODELS, "relevance": "jev"})
     routes = MODELS.engine_client("m", picks).routes
     used = {routes.batch_relevance} | {getattr(routes, r).model for r in
-                                        ("reply", "relevance", "progress", "embedding")}
+                                        ("reply", "relevance", "embedding")}
     assert used == {p.model for p in MODELS.profiles.values()}
 
 

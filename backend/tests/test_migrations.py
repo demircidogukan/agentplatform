@@ -134,3 +134,16 @@ def test_context_values_and_glossary_terms_become_sections():
     # running it again changes nothing
     again = Project.model_validate(p.model_dump(mode="json"))
     assert again.flow.nodes[0].data["canvas"] == out
+
+
+def test_progress_messages_become_the_tools_own_text():
+    tool = lambda tid, **d: {"id": tid, "type": "tool", "position": {"x": 0, "y": 0}, "data": {"name": tid, **d}}
+    canvas = {"nodes": [tool("a", progress="text", progress_text="One moment."), tool("b", progress="ai"),
+                        tool("c", progress="none", progress_text="unused"), tool("d", progress_text="Kept.")],
+              "edges": []}
+    p = _project([_n("ag", "agent", progress_messages="passthrough", canvas=canvas)])
+    data = p.flow.nodes[0].data
+    assert "progress_messages" not in data
+    boxes = {b["id"]: b["data"] for b in data["canvas"]["nodes"]}
+    assert all("progress" not in d for d in boxes.values())
+    assert [boxes[k].get("progress_text", "") for k in "abcd"] == ["One moment.", "", "", "Kept."]

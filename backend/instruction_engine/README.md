@@ -24,9 +24,8 @@ objects). The package does not import `app`.
 |---|---|
 | `definitions.py` | Data types: `Instruction` ("when X, then Y"), `Link` (triggers / requires / blocks / overrides), `Similarity`, `Evaluation`. |
 | `config.py` | `ModelRoutes` (which model each pipeline stage uses), `Settings` (thresholds). |
-| `middleware.py` | `InstructionMiddleware`: the agent hooks below, prompt assembly, progress messages. |
+| `middleware.py` | `InstructionMiddleware`: the agent hooks below, prompt assembly, the tools' own messages before they run. |
 | `selection.py` | `InstructionSelector` and `TurnContext`: checking instructions, resolving what is in play, choosing tools. |
-| `stages.py` | Single LLM stages: the fallback progress message. |
 | `prompts.py` | Every prompt text and conversation rendering. |
 | `llm_client.py` | `LLMClient`: structured JSON calls, embeddings and the batch "decide" call on an OpenAI-compatible endpoint (OpenRouter by default). Uses one shared HTTP pool per event loop. |
 | `events.py` | `emit()` / `status()` / `stage()`: writes pipeline events to LangGraph's custom stream. The event kinds are listed in its docstring. |
@@ -55,8 +54,10 @@ objects). The package does not import `app`.
    - The system prompt holds the instructions in play. A
      per-step block holds this turn's selected instructions, overridden ones
      and directives.
-   - If the model calls tools: a progress sentence is kept, trimmed or written,
-     depending on `progress_mode`.
+   - If the model calls tools, the model is told to call them silently: whatever text
+     it wrote next to the calls is dropped, and the first called tool with a
+     `progress_text` in its metadata has that text shown (`progress_message`), unless
+     `Settings.progress_messages` is off.
 3. **`awrap_tool_call`**. Emits `tool_call` and `tool_result`. Records
    instructions a tool returns in its artifact (`{"instructions": [...]}`); those
    apply to this turn only.
@@ -80,6 +81,15 @@ never counts as something the user said.
   so a summary that removes older messages doesn't shift them) and tags.
 - `instruction_turn_id`: links the hooks of one run to its `TurnContext`.
 - `vars`: free-form conversation variables. Updates are merged, not replaced.
+- `agent_exit`: set when `exit_when` chose an exit (see below).
+
+Two optional middleware arguments:
+
+- `count_sections="<var>"`: each time a section (an instruction with a `then` or tools) is selected,
+  `vars[<var>][<its title or id>]` goes up by one, at most once per turn (also after a re-check).
+- `exit_when(vars) -> str | None`: called after selection and counting in `abefore_agent`. A returned
+  name ends the run there (`jump_to: "end"`, so `aafter_agent` still runs) with no model call; it is
+  stored in `agent_exit` and emitted as stage `exit`. Errors in it fail open.
 
 Instructions in `InstructionSelector.instructions` are shared by every
 conversation of the agent. Never add per-conversation data there; keep it on
@@ -94,7 +104,7 @@ show the template as written, so those stay the same from turn to turn.
 
 ## Failure policy
 
-Selection, re-checks, summaries and progress messages *fail open*.
+Selection, re-checks and summaries *fail open*.
 They emit a `warning` event and the turn continues with less guidance. Errors
 from the reply model and from tools are raised.
 

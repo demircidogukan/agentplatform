@@ -1,5 +1,5 @@
 """Model access for every route: the reply chat model, JSON-schema generations
-(relevance / checks / enrichment / progress), embeddings, and the
+(relevance / checks), embeddings, and the
 OpenRouter Decisions API used for batched relevance checks.
 
 Every route talks to an OpenAI-compatible endpoint: its own `base_url` / `api_key`,
@@ -71,6 +71,12 @@ def _is_openrouter(url: str) -> bool:
     return "openrouter.ai" in url
 
 
+def _reasoning(effort: str) -> dict[str, Any]:
+    """The `reasoning` body field: "none" turns thinking off (Claude: thinking disabled), anything
+    else is an effort level. Effort "minimal" still thinks on Claude, at least 1024 tokens."""
+    return {"enabled": False} if effort == "none" else {"effort": effort}
+
+
 def build_chat_model(route: Route, *, base_url: str | None = None, api_key: str | None = None,
                      stream_usage: bool = False):
     """The one place a Route becomes a LangChain ChatOpenAI. base_url / api_key
@@ -85,7 +91,7 @@ def build_chat_model(route: Route, *, base_url: str | None = None, api_key: str 
         if route.provider:
             extra["provider"] = route.provider
     if route.reasoning:
-        extra["reasoning"] = {"effort": route.reasoning}
+        extra["reasoning"] = _reasoning(route.reasoning)
     kwargs: dict[str, Any] = {}
     if route.temperature is not None:
         kwargs["temperature"] = route.temperature
@@ -159,7 +165,7 @@ class LLMClient:
                 if route.provider:
                     body["provider"] = route.provider
             if route.reasoning:
-                body["reasoning"] = {"effort": route.reasoning}
+                body["reasoning"] = _reasoning(route.reasoning)
             if route.temperature is not None:
                 body["temperature"] = route.temperature
             if mode == "json_schema":

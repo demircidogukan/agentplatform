@@ -21,7 +21,7 @@ LLM judge grades the criteria against the transcript (with tool calls and state 
 and the checks are compared against the final state. When a scenario fails or errors, the judge
 model also reads the project's JSON and suggests why it didn't work and what to fix (nothing is
 changed automatically). Every turn goes through the same
-ConversationService as the public API, so it also shows up on the Requests page.
+ConversationService as the public API, so it is logged the same way.
 
 Stored in data/tests/<project>.json (scenarios + settings) and data/tests/<project>.runs.json.
 """
@@ -174,7 +174,9 @@ Answer with a JSON object only:
 DIAGNOSIS_PROMPT = """A scenario test of an AI agent did not pass. Find out why, using the agent's definition, and say what to fix.
 
 The agent's project JSON. "flow" is a graph of boxes run for every user message (state, agent, llm, router,
-set_state, human_input, replies, response). Each agent box has its own "canvas": instruction (when/then, keep_open), condition
+set_state, human_input, replies, response). An agent's data.exits (name + when) are checked right
+after it picks its instructions; when one holds it does not answer: state.exit gets that name and the flow takes the
+agent's edge with sourceHandle "select" (state.sections counts how often each instruction, by title, was picked). Each agent box has its own "canvas": instruction (when/then, keep_open), condition
 (checks variables, the AI judges the situation, or "mention":
 the user's message contains one of its words), tool (mock "cases" checked top to bottom, or http / python / mcp,
 or knowledge = searches a knowledge base). Agent canvas edges: instruction-tool = may call it;

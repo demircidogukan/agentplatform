@@ -8,7 +8,7 @@ const def = {
   label: 'Tool', icon: '🛠️', color: '#10b981', dots: { in: true, out: false },
   hint: 'An action it can run: API, MCP, Python, mock or knowledge search',
   help: 'Inputs the model fills, and responses checked top to bottom. A response can update variables. Not connected → always available.',
-  data: () => ({ title: '', name: 'new_tool', description: '', kind: 'mock', progress: 'ai', progress_text: '', parameters: [],
+  data: () => ({ title: '', name: 'new_tool', description: '', kind: 'mock', progress_text: '', parameters: [],
     cases: [{ label: 'Default', conditions: [], match: 'all', when: '', set_state: [], output: '{"ok": true}' }],
     http: { method: 'POST', url: '', headers: [], query: [], body: '{{ args | tojson }}', timeout: 30 },
     code: 'def run(args, state):\n    # args: the inputs the model filled in; state: the variables\n    return {"ok": True}\n', timeout: 20,

@@ -14,17 +14,17 @@ from instruction_engine import OPENROUTER_URL, LLMClient, ModelRoutes, Route, bu
 from .. import storage
 from ..schema import EngineModels, ModelProfile
 
-# "off" asks for the least reasoning the model allows.
-_REASONING = {"off": "minimal", "low": "low", "medium": "medium", "high": "high"}
+# "off" turns thinking off ("minimal" would still think on Claude: Haiku 5.5 spent up to ~400
+# reasoning tokens, seconds, before the first spoken word). No setting = the model's default.
+_REASONING = {"off": "none", "low": "low", "medium": "medium", "high": "high"}
 
-ENGINE_ROLES = ("relevance", "summarizer", "progress", "embedding")
+ENGINE_ROLES = ("relevance", "summarizer", "embedding")
 
 # Which model kinds fit each use. An LLM ("chat") can also decide.
 CONVERSATION = ("chat",)
 DECISION = ("decision", "chat")
 EMBEDDING = ("embedding",)
-ROLE_KINDS = {"relevance": DECISION, "summarizer": CONVERSATION,
-              "progress": CONVERSATION, "embedding": EMBEDDING}
+ROLE_KINDS = {"relevance": DECISION, "summarizer": CONVERSATION, "embedding": EMBEDDING}
 # Roles that may run a yes/no-only Decisions API model (see ModelProfile.decisions_api).
 DECISIONS_API_ROLES = ("relevance",)
 
@@ -87,7 +87,6 @@ class Models:
             relevance=relevance,
             batch_relevance=batch,
             batch_relevance_key=batch_key,
-            progress=pick("progress"),
             embedding=pick("embedding"),
         )
         return LLMClient(routes, api_key=os.environ.get("OPENROUTER_API_KEY"))
@@ -108,6 +107,7 @@ def route_for(profile: ModelProfile, secrets: dict[str, str]) -> Route:
         model=profile.model,
         reasoning=_REASONING.get(profile.reasoning) if profile.reasoning else None,
         temperature=profile.temperature,
+        provider=profile.routing if profile.provider == "openrouter" else None,
         base_url=base_url,
         api_key=key,
     )

@@ -3,7 +3,7 @@
 Every turn from the public API, the studio's test chat and scenario tests goes through
 ConversationService: it passes the runner's events on and records the turn in
 data/requests.db (what was asked, the reply, instructions used, tool calls, variable
-changes, box timings and the engine trace), so the Requests page can show it.
+changes, box timings and the engine trace).
 """
 
 from __future__ import annotations
@@ -64,13 +64,17 @@ def _titles(project: Project) -> dict[str, tuple[str, str]]:
     return out
 
 
+_TIMELINE_MAX = 1000
+
+
 class ConversationService:
     def __init__(self, runtime: Runtime) -> None:
         self.runtime = runtime
 
     async def turn(self, project: Project, *, conversation_id: str | None, message: str | None,
                    state: dict[str, Any] | None = None, trace_id: str | None = None,
-                   source: str = "api", label: str = "") -> AsyncIterator[dict[str, Any]]:
+                   source: str = "api", label: str = "",
+                   interrupted: dict[str, Any] | None = None) -> AsyncIterator[dict[str, Any]]:
         rid = "req_" + uuid.uuid4().hex[:12]
         started = time.time()
         titles = _titles(project)
@@ -78,11 +82,26 @@ class ConversationService:
         steps: dict[str, dict[str, Any]] = {}
         trace: list[dict[str, Any]] = []
         knowledge: list[dict[str, Any]] = []
+        # Every event with its time (ms after the turn began), so the trace can be rebuilt as the test chat
+        # draws it. Streamed tokens fold into one entry per reply; "sent" (the prompts) only exists for
+        # test-chat turns.
+        timeline: list[dict[str, Any]] = []
+        streams: dict[str, dict[str, Any]] = {}
         cid, tid, done, error = conversation_id, trace_id, None, None
         try:
             async for event in self.runtime.turn(project, conversation_id=conversation_id, message=message,
-                                                 state=state, trace_id=trace_id, record_sent=source == "chat"):
+                                                 state=state, trace_id=trace_id, record_sent=source == "chat",
+                                                 interrupted=interrupted):
                 kind = event["type"]
+                at = round((time.time() - started) * 1000)
+                if kind == "token":
+                    if event.get("id") in streams:
+                        streams[event["id"]]["text"] += event.get("text") or ""
+                    elif len(timeline) < _TIMELINE_MAX:
+                        streams[event.get("id")] = {**event, "at": at}
+                        timeline.append(streams[event.get("id")])
+                elif kind not in ("start", "done") and len(timeline) < _TIMELINE_MAX:
+                    timeline.append({**event, "at": at})
                 if kind == "start":
                     cid, tid = event["conversation_id"], event["trace_id"]
                     event = {**event, "request_id": rid}
@@ -108,17 +127,19 @@ class ConversationService:
                 yield event
         finally:  # also when the caller stops reading right after "done"
             self._finish(rid, project, started, source, label, tid, cid, message, state, conversation_id,
-                         steps, rules, knowledge, trace, done, error)
+                         steps, rules, knowledge, trace, done, error, interrupted, timeline)
 
     def _finish(self, rid, project, started, source, label, tid, cid, message, state, conversation_id,
-                steps, rules, knowledge, trace, done, error) -> None:
+                steps, rules, knowledge, trace, done, error, interrupted=None, timeline=None) -> None:
         ms = round((time.time() - started) * 1000)
         detail: dict[str, Any] = {
-            "request": {"conversation_id": conversation_id, "message": message, "state": state},
+            "request": {"conversation_id": conversation_id, "message": message, "state": state,
+                        **({"interrupted": interrupted} if interrupted else {})},
             "steps": sorted(steps.values(), key=lambda s: s["order"]),
             "rules": list(rules.values()),
             "knowledge": knowledge,
             "events": trace,
+            "timeline": timeline or [],
         }
         if done:
             detail.update(

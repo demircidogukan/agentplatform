@@ -13,6 +13,9 @@ Projects (`upgrade_project`, run by `Project` validation on every load):
   - glossary boxes     -> one section per term, opened by a "mention" condition on its name
     and synonyms, kept for the conversation. (Terms were also found in section texts and
     tool results, and by meaning; now only in what the user says.)
+  - progress messages: the Agent's "progress_messages" setting is dropped, and a tool's
+    "progress" mode goes: its `progress_text` is the message, kept only if the mode was "text"
+    (the model no longer writes one)
 
 Data files:
   - `migrate_project_models` (app startup): per-project model lists and keys
@@ -20,7 +23,7 @@ Data files:
   - `upgrade_kbs` (every knowledge-base list read): tool name, description, top_k, threshold
 
 Old fields still read in place (no rewrite needed), listed so they can be found:
-  - `EngineModels.batch_relevance` and `.enrichment` (schema.py; kept, no longer read)
+  - `EngineModels.batch_relevance`, `.enrichment` and `.progress` (schema.py; kept, no longer read)
   - LLM box `send_to_chat` (reported by compiler/validate.py)
 
 Tests: tests/test_migrations.py. Add a test with every new upgrade.
@@ -37,7 +40,7 @@ from .schema import USER_MESSAGE, ModelProfile, Project
 
 def upgrade_project(project: Project) -> None:
     for upgrade in (upgrade_start_box, upgrade_end_boxes, upgrade_message_boxes, upgrade_knowledge_boxes,
-                    upgrade_user_prompts, upgrade_facts_and_terms, upgrade_keep_open):
+                    upgrade_user_prompts, upgrade_facts_and_terms, upgrade_keep_open, upgrade_progress):
         upgrade(project)
 
 
@@ -159,6 +162,21 @@ def upgrade_keep_open(project: Project) -> None:
             data = box.setdefault("data", {})
             if not data.get("keep_open"):
                 data["keep_open"] = "conversation" if str(data.get("when") or "").strip() else "turn"
+
+
+def upgrade_progress(project: Project) -> None:
+    """A message before a tool runs is now only the tool's own text: no agent-wide mode, and
+    no sentence written by a model ("ai")."""
+    for agent in project.flow.nodes:
+        if agent.type != "agent":
+            continue
+        agent.data.pop("progress_messages", None)
+        for box in (agent.data.get("canvas") or {}).get("nodes", []):
+            data = box.get("data") or {}
+            if box.get("type") != "tool" or "progress" not in data:
+                continue
+            if data.pop("progress") != "text":
+                data["progress_text"] = ""
 
 
 # ── data files ──

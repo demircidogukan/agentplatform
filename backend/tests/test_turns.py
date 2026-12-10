@@ -62,10 +62,10 @@ async def test_agent_turn_with_tool_call_updates_state(fake_models):
 
 
 @pytest.mark.parametrize("setting, shown", [
-    ({}, ["Let me block it."]),
-    ({"progress": "text", "progress_text": "Blocking your card. One moment."}, ["Blocking your card. One moment."]),
-    ({"progress": "text", "progress_text": ""}, []),
-    ({"progress": "none"}, []),
+    ({}, []),  # what the model writes next to a tool call is never shown
+    ({"progress_text": "Blocking your card. One moment."}, ["Blocking your card. One moment."]),
+    ({"progress_text": ""}, []),
+    ({"progress": "none", "progress_text": "Old text"}, []),  # saved before the change: mode "none" wins
 ])
 async def test_tool_decides_its_progress_message(fake_models, setting, shown):
     canvas = bank_canvas()
@@ -135,7 +135,15 @@ async def test_conversation_service_logs_the_turn(fake_models):
     listed = conversations.list_requests("turn-log")
     assert listed["total"] == 1 and listed["items"][0]["reply"] == "Hi there."
     log = conversations.conversation_log("turn-log", out["conversation_id"])
-    assert log["turns"][0]["detail"]["messages"] == ["Hi there."]
+    detail = log["turns"][0]["detail"]
+    assert detail["messages"] == ["Hi there."]
+    # The timed events a trace is rebuilt from: every event but start/done, in order.
+    timeline = detail["timeline"]
+    kinds = {e["type"] for e in timeline}
+    assert {"node", "message"} <= kinds and not kinds & {"start", "done"}
+    assert all(isinstance(e["at"], int) for e in timeline)
+    assert [e["at"] for e in timeline] == sorted(e["at"] for e in timeline)
+    assert sum(e["type"] == "token" for e in timeline) <= len({e.get("id") for e in timeline if e["type"] == "token"})
     conversations.delete_project_log("turn-log")
     assert conversations.list_requests("turn-log")["total"] == 0
 

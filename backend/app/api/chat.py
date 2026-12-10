@@ -16,12 +16,19 @@ from .deps import convs, project_or_404, runtime
 router = APIRouter()
 
 
+class Interrupted(BaseModel):
+    """The user spoke over the last reply (voice barge-in): what they heard of it, and the box that said it."""
+    heard: str = ""
+    node: str | None = None
+
+
 class ChatRequest(BaseModel):
     conversation_id: str | None = None
     message: str | None = None
     state: dict[str, Any] | None = None  # variable overrides for a new conversation
     trace_id: str | None = None
     stream: bool = False
+    interrupted: Interrupted | None = None  # cut the last reply to what was heard before this message
 
 
 def _sse(event: dict[str, Any]) -> str:
@@ -35,7 +42,8 @@ async def chat(project_id: str, body: ChatRequest, request: Request,
     source = "chat" if x_source == "studio" else "api"
     events = convs(request).turn(project, conversation_id=body.conversation_id, message=body.message,
                                  state=body.state, trace_id=body.trace_id or x_trace_id, source=source,
-                                 label="test chat" if source == "chat" else "")
+                                 label="test chat" if source == "chat" else "",
+                                 interrupted=body.interrupted.model_dump() if body.interrupted else None)
     if body.stream:
         async def gen():
             async for event in events:

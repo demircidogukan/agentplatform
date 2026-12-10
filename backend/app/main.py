@@ -19,6 +19,7 @@ load_dotenv(Path(__file__).resolve().parents[2] / "env")  # the repo-level key f
 from . import migrations, storage, testing  # noqa: E402
 from .api import ROUTERS  # noqa: E402
 from .conversations import ConversationService  # noqa: E402
+from .phone import PhoneService  # noqa: E402
 from .runtime.runner import Runtime  # noqa: E402
 
 
@@ -32,7 +33,12 @@ async def lifespan(app: FastAPI):
         app.state.runtime = Runtime(saver)
         app.state.convs = ConversationService(app.state.runtime)
         app.state.tests = testing.TestRunner(app.state.convs)
-        yield
+        app.state.phone = PhoneService(app.state.convs)
+        await app.state.phone.start_if_enabled()
+        try:
+            yield
+        finally:
+            await app.state.phone.stop()
 
 
 app = FastAPI(title="Agent Studio", lifespan=lifespan)

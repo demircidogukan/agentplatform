@@ -80,6 +80,12 @@ def test_one_chat_model_factory_keeps_each_callers_behaviour():
     assert app_or.extra_body == {"usage": {"include": True}, "reasoning": {"effort": "low"}}
     assert app_or.stream_usage is True and app_or.temperature == 0.2 and app_or.model_name == "a/b"
 
+    # "off" in ⚙ Models really turns thinking off ("minimal" still thinks on Claude).
+    from app.runtime.models import route_for
+    from app.schema import ModelProfile
+    off = route_for(ModelProfile(id="f", kind="chat", provider="openrouter", model="anthropic/x", reasoning="off"), {"f": "k"})
+    assert chat_model(off).extra_body["reasoning"] == {"enabled": False}
+
     app_local = chat_model(Route("m", base_url="http://127.0.0.1:1234/v1"))
     assert app_local.extra_body is None and app_local.openai_api_key.get_secret_value() == "none"
 

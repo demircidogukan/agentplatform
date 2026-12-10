@@ -22,7 +22,7 @@ function typed(v, raw) {
 }
 
 // Scenario tests: write conversations once, re-run them after every change to the flow.
-export default function Tests({ projectId, dirty, onSave, onShowConversation, models }) {
+export default function Tests({ projectId, dirty, onSave, models }) {
   const [suite, setSuite] = useState(null)
   const [changed, setChanged] = useState(false)
   const [sel, setSel] = useState(null)
@@ -130,7 +130,7 @@ export default function Tests({ projectId, dirty, onSave, onShowConversation, mo
         onDuplicate={() => { const c = { ...structuredClone(scenario), id: newScenario().id, name: scenario.name + ' (copy)' }; setScenarios([...suite.scenarios, c]); setSel(c.id) }}
         onDelete={() => { if (!confirm(`Delete scenario '${scenario.name}'?`)) return; setScenarios(suite.scenarios.filter((x) => x.id !== sel)); setSel(null) }} />
         : <div className="muted pad">Pick a scenario on the left, or add a new one.</div>)}
-      {tab === 'results' && (run ? <RunView run={run} focus={sel} onShowConversation={onShowConversation} />
+      {tab === 'results' && (run ? <RunView run={run} focus={sel} />
         : <div className="muted pad">No results yet. Press ▶ Run all.</div>)}
     </section>
 
@@ -220,7 +220,7 @@ function ScenarioEditor({ s, vars, ops, patch, onRun, onDuplicate, onDelete, run
   </div>
 }
 
-function RunView({ run, focus, onShowConversation }) {
+function RunView({ run, focus }) {
   const [open, setOpen] = useState(() => new Set(run.results.filter((r) => r.status !== 'passed').map((r) => r.scenario_id)))
   useEffect(() => { if (focus) setOpen((o) => new Set([...o, focus])) }, [focus])
   const toggle = (id) => setOpen((o) => { const n = new Set(o); if (n.has(id)) n.delete(id); else n.add(id); return n })
@@ -236,7 +236,6 @@ function RunView({ run, focus, onShowConversation }) {
         <span className={`res ${r.status}`}>{STATUS[r.status]}</span>
         <b className="grow">{r.name}</b>
         {r.duration != null && <span className="muted small">{r.duration} s · {r.turns?.length || 0} turns</span>}
-        {r.conversation_id && <button className="link" onClick={(e) => { e.stopPropagation(); onShowConversation(r.conversation_id) }}>Open steps ›</button>}
       </div>
       {open.has(r.scenario_id) && <div className="result-b">
         {r.error && <div className="error-box">{r.error}</div>}

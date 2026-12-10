@@ -27,7 +27,9 @@ export function useCanvasView({ canvas, level, issues, turn, agentTurn, openCanv
       data: {
         ...n.data, _issues: mine, _turn: t,
         ...(level ? { _scope: scopeOf(n, canvas.nodes, canvas.edges), _setBy: setters(n, canvas.nodes) } : {}),
-        ...(n.type === 'agent' ? { _open: openCanvas, _interactive: interactive, _model: catalog.models.find((m) => m.id === n.data.model)?.model } : {}),
+        ...(n.type === 'agent' ? { _open: openCanvas, _interactive: interactive, _model: catalog.models.find((m) => m.id === n.data.model)?.model,
+          _phase: turn?.agents?.[n.id]?.phase || null, _last: turn?.agents?.[n.id]?.last || null, _exit: turn?.agents?.[n.id]?.exit || null,
+          _step: turn?.agents?.[n.id]?.step || null, _tool: turn?.agents?.[n.id]?.tool || null, _seen: turn?.agents?.[n.id]?.seen || null } : {}),
       },
     }
   }), [canvas, issues, level, turn, agentTurn, openCanvas, kbById, interactive, catalog])
@@ -62,6 +64,9 @@ export function useCanvasView({ canvas, level, issues, turn, agentTurn, openCanv
           const ids = [...(a.data.routes || []).map((r) => r.id), 'else']
           const i = Math.max(0, ids.indexOf(e.sourceHandle))
           lane = Math.min(i, ids.length - 1 - i)
+        } else if (a?.type === 'agent' && e.sourceHandle === 'select') {
+          kind = 'exit'
+          // No label: the conditions live in Select's settings; a Router after it reads state.exit.
         } else kind = 'next'
       } else {
         const m = agentEdgeMeaning(a?.type, b?.type)
@@ -72,7 +77,10 @@ export function useCanvasView({ canvas, level, issues, turn, agentTurn, openCanv
         if (!level) {
           const ran = turn.flow[e.source] && turn.flow[e.target]
           const routeOk = a?.type !== 'router' || turn.routes[e.source] === e.sourceHandle
-          lit = ran && routeOk ? 'new' : 'off'
+          // An agent that left from Select took only that connection.
+          const left = a?.type === 'agent' ? turn.agents?.[e.source]?.exit : undefined
+          const exitOk = a?.type !== 'agent' || (left ? e.sourceHandle === 'select' : e.sourceHandle !== 'select')
+          lit = ran && routeOk && exitOk ? 'new' : 'off'
         } else if (agentTurn) {
           const on = (id) => agentTurn.selected[id] !== undefined || (byId[id]?.type === 'tool' && agentTurn.tools.has(toolView(byId[id].data, kbById).name))
           lit = on(e.source) && on(e.target) ? 'new' : 'off'

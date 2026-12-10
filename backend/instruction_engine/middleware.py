@@ -11,12 +11,11 @@
 
 from __future__ import annotations
 
-import re
 import time
 import uuid
 from typing import Annotated, Any, Awaitable, Callable, Sequence
 
-from langchain.agents.middleware import AgentMiddleware, AgentState, ModelRequest, ModelResponse, ToolCallRequest
+from langchain.agents.middleware import AgentMiddleware, AgentState, ModelRequest, ModelResponse, ToolCallRequest, hook_config
 from langchain_core.messages import AIMessage, SystemMessage, ToolMessage
 from langgraph.types import Command
 from typing_extensions import NotRequired
@@ -25,22 +24,20 @@ from . import events
 from .config import ModelRoutes, Settings
 from .definitions import Instruction, Link, TextRenderer, filled_with
 from .llm_client import LLMClient
-from .prompts import PROGRESS_NOTES, render_conversation, step_instructions, system_instructions, text_of
+from .prompts import SILENT_TOOLS, step_instructions, system_instructions, text_of
 from .selection import InstructionSelector, TurnContext
-from .stages import fallback_progress_message
 from .tool_gate import refuse
 
-_SENTENCE_END = re.compile(r"[.!?…](?=\s|$)")
 
 
 def merge_dicts(left: dict[str, Any] | None, right: dict[str, Any] | None) -> dict[str, Any]:
     return {**(left or {}), **(right or {})}
 
 
-def _tool_progress(tool: Any) -> tuple[str, str]:
-    """A tool's (progress mode, own text); tools that say nothing are "ai"."""
+def _tool_text(tool: Any) -> str:
+    """What a tool asks to show the user before it runs ("" = nothing)."""
     meta = getattr(tool, "metadata", None) or {}
-    return meta.get("progress") or "ai", str(meta.get("progress_text") or "").strip()
+    return str(meta.get("progress_text") or "").strip()
 
 
 class InstructionState(AgentState):
@@ -49,6 +46,8 @@ class InstructionState(AgentState):
     instruction_turn_id: NotRequired[str]
     # Free-form conversation variables; tools may update them (merged, not replaced).
     vars: NotRequired[Annotated[dict[str, Any], merge_dicts]]
+    # Set when `exit_when` chose an exit right after selection: the run ended without a model call.
+    agent_exit: NotRequired[str | None]
 
 
 def _tool_name(tool: Any) -> str | None:
@@ -83,7 +82,13 @@ class InstructionMiddleware(AgentMiddleware[InstructionState]):
         api_key: str | None = None,
         text_renderer: TextRenderer | None = None,
         name: str | None = None,
+        count_sections: str | None = None,
+        exit_when: Callable[[dict[str, Any]], str | None] | None = None,
     ) -> None:
+        """count_sections: a variable name; each time a section (an instruction with a `then` or
+        tools) is selected, `vars[count_sections][<its title>]` goes up by one, once per turn.
+        exit_when: called with the variables right after selection (and counting); a returned
+        name ends the run there, before any model call, with `agent_exit` set to it."""
         super().__init__()
         if name:
             self.name = name  # distinct names let several agents live in one graph
@@ -95,6 +100,8 @@ class InstructionMiddleware(AgentMiddleware[InstructionState]):
         self.agent_description = agent_description
         # Renders instruction texts (title / when / then) with the turn's variables.
         self.text_renderer = text_renderer
+        self.count_sections = count_sections
+        self.exit_when = exit_when
         static_description = agent_description if isinstance(agent_description, str) else ""
         self.selector = InstructionSelector(self.llm, self.settings, self.instructions, links, f"{agent_name}. {static_description}".strip())
         # Turns in progress, by instruction_turn_id. Removed in aafter_agent, or by
@@ -106,7 +113,25 @@ class InstructionMiddleware(AgentMiddleware[InstructionState]):
         """The `reply` route as a LangChain chat model: pass it to create_agent."""
         return self.llm.chat_model(self.routes.reply)
 
+    def _count(self, ctx: TurnContext) -> dict[str, Any] | None:
+        """Adds this turn's newly selected sections to the count; the `vars` update, or None."""
+        if not self.count_sections:
+            return None
+        new = [e.instruction for e in ctx.matched
+               if (e.instruction.then or e.instruction.tools) and not e.instruction.id.startswith("<tool-instruction")
+               and e.instruction.id not in ctx.counted]
+        if not new:
+            return None
+        counts = dict(ctx.vars.get(self.count_sections) or {})
+        for ins in new:
+            key = ins.title or ins.id
+            counts[key] = int(counts.get(key) or 0) + 1
+            ctx.counted.add(ins.id)
+        ctx.state["vars"] = {**ctx.vars, self.count_sections: counts}
+        return {self.count_sections: counts}
+
     # ── 1. before_agent: acknowledge, load context, select ────────────────────
+    @hook_config(can_jump_to=["end"])
     async def abefore_agent(self, state: InstructionState, runtime: Any) -> dict[str, Any] | None:
         turn_id = uuid.uuid4().hex
         events.status("acknowledged")
@@ -127,7 +152,19 @@ class InstructionMiddleware(AgentMiddleware[InstructionState]):
         except Exception as exc:  # fail open: answer with the general principles only
             events.emit("warning", where="selection", error=repr(exc))
         events.stage("prepared", ms=round((time.perf_counter() - started) * 1000))
-        return {"instruction_turn_id": turn_id}
+        out: dict[str, Any] = {"instruction_turn_id": turn_id}
+        if (counts := self._count(ctx)) is not None:
+            out["vars"] = counts
+        if self.exit_when is not None:
+            try:
+                chosen = self.exit_when(dict(ctx.vars))
+            except Exception as exc:  # fail open: the agent answers
+                events.emit("warning", where="exit", error=repr(exc))
+                chosen = None
+            if chosen:
+                events.stage("exit", exit=chosen)
+                out.update(agent_exit=chosen, jump_to="end")
+        return out
 
     def _drop_stale_turns(self) -> None:
         cutoff = time.monotonic() - self.settings.turn_ttl_seconds
@@ -154,7 +191,7 @@ class InstructionMiddleware(AgentMiddleware[InstructionState]):
             self.selector.select_tools(ctx, list(by_name))
             ctx.steps = 1
             request = ModelRequest(model=None, messages=ctx.messages, tools=list(tools), state=dict(state))
-            built, _ = self._build_request(request, ctx, by_name)
+            built = self._build_request(request, ctx, by_name)
         return {
             "system": [block["text"] for block in built.system_message.content],
             "tools": [_tool_name(t) for t in built.tools],
@@ -183,6 +220,8 @@ class InstructionMiddleware(AgentMiddleware[InstructionState]):
                     await self.selector.update(ctx)
             except Exception as exc:
                 events.emit("warning", where="recheck", error=repr(exc))
+            if (counts := self._count(ctx)) is not None:
+                return {"vars": counts}
         return None
 
     # ── 3. wrap_model_call: one reasoning step ───────────────────────────────
@@ -202,7 +241,7 @@ class InstructionMiddleware(AgentMiddleware[InstructionState]):
 
         ctx.steps += 1
         with filled_with(self.text_renderer, ctx.vars):
-            req, decision = self._build_request(request, ctx, tools_by_name)
+            req = self._build_request(request, ctx, tools_by_name)
         started = time.perf_counter()
         response = await handler(req)
         ai = next((m for m in reversed(response.result) if isinstance(m, AIMessage)), None)
@@ -211,18 +250,17 @@ class InstructionMiddleware(AgentMiddleware[InstructionState]):
             return response
 
         if ai.tool_calls and not ctx.giving_up:
-            await self._handle_progress_message(ai, ctx, decision, tools_by_name)
+            self._handle_progress_message(ai, tools_by_name)
             events.status("processing", "Running tools")
             return response
 
         text = text_of(ai).strip()
         if text:
             events.emit("message", text=text)
-            ctx.last_visible_at = time.monotonic()
         return response
 
     def _build_request(self, request: ModelRequest, ctx: TurnContext,
-                       tools_by_name: dict[str, Any]) -> tuple[ModelRequest, str | None]:
+                       tools_by_name: dict[str, Any]) -> ModelRequest:
         by_id = self.selector.instructions
         # Everything in play. The same set decides "Only in" tools.
         playing = self.selector.in_play(ctx)
@@ -232,31 +270,6 @@ class InstructionMiddleware(AgentMiddleware[InstructionState]):
             and i.id in playing
             and (i.then or i.tools)  # bare conditions are not instructions to follow
         ]
-        decision = None
-        note = None
-        mode = self.settings.progress_mode
-        if not ctx.giving_up:
-            if mode == "discourage":
-                decision, note = "suppress", PROGRESS_NOTES["discourage"]
-            elif mode == "encourage":
-                now = time.monotonic()
-                if ctx.last_visible_at is None:
-                    decision = "initial"
-                elif now - ctx.last_visible_at > self.settings.progress_interval_seconds:
-                    decision = "interval"
-                else:
-                    decision = "suppress"
-                note = PROGRESS_NOTES[decision].format(interval=self.settings.progress_interval_seconds)
-            else:
-                decision = "passthrough"
-        if decision in ("initial", "interval", "passthrough"):
-            # Don't pay for a sentence that a tool's own setting would throw away.
-            own = [n for n in ctx.available_tools if _tool_progress(tools_by_name.get(n))[0] != "ai"]
-            if own and len(own) == len(ctx.available_tools):
-                note = PROGRESS_NOTES["discourage"]
-            elif own and note:
-                note = f"{note} Do not write that sentence when calling: {', '.join(own)}."
-
         system = system_instructions(
             agent_name=self.agent_name,
             agent_description=self._description(ctx),
@@ -266,7 +279,7 @@ class InstructionMiddleware(AgentMiddleware[InstructionState]):
         step = step_instructions(
             matched=matched,
             overridden=[] if ctx.giving_up else ctx.overridden,
-            progress_note=note,
+            progress_note=None if ctx.giving_up else SILENT_TOOLS,
             directives=ctx.directives,
         )
         if request.system_message is not None and text_of(request.system_message).strip():
@@ -274,12 +287,12 @@ class InstructionMiddleware(AgentMiddleware[InstructionState]):
 
         tools = [] if ctx.giving_up else [tools_by_name[n] for n in ctx.available_tools if n in tools_by_name]
         events.stage("reply.step", step=ctx.steps, tools=[_tool_name(t) for t in tools],
-                     selected=[e.instruction.id for e in ctx.matched], progress=decision)
+                     selected=[e.instruction.id for e in ctx.matched])
         return request.override(
             system_message=SystemMessage(content=[{"type": "text", "text": system}, {"type": "text", "text": step}]),
             tools=tools,
             tool_choice=None if not tools else request.tool_choice,
-        ), decision
+        )
 
     def _description(self, ctx: TurnContext) -> str:
         if callable(self.agent_description):
@@ -303,43 +316,19 @@ class InstructionMiddleware(AgentMiddleware[InstructionState]):
             tool_calls=[c["name"] for c in (ai.tool_calls if ai is not None else [])],
         )
 
-    async def _handle_progress_message(self, ai: AIMessage, ctx: TurnContext, decision: str | None,
-                                       tools_by_name: dict[str, Any]) -> None:
-        """Text the model wrote before its tool call is the progress message, unless the
-        tools being called bring their own text or want none (their "progress" metadata).
-        Emitted here, i.e. before the tools node runs."""
+    def _handle_progress_message(self, ai: AIMessage, tools_by_name: dict[str, Any]) -> None:
+        """The only message before tools run is a called tool's own text (the first one that has
+        some). Anything the model wrote next to its tool calls is dropped. Emitted here, i.e.
+        before the tools node runs."""
         text = text_of(ai).strip()
-        allowed = decision in ("initial", "interval", "passthrough")
-        settings = [_tool_progress(tools_by_name.get(c["name"])) for c in ai.tool_calls]
-        own = next((t for mode, t in settings if mode == "text" and t), None)
-        if allowed and own:
-            ai.content = text = own
-        elif all(mode != "ai" for mode, _ in settings):
-            ai.content = ""
-            if text:
-                events.stage("progress_message.suppressed", text=text)
-            return
-        elif text:
-            if not allowed:
-                ai.content = ""  # runtime enforcement: suppress
-                events.stage("progress_message.suppressed", text=text)
-                return
-            if decision != "passthrough":
-                m = _SENTENCE_END.search(text)
-                text = text[: m.end()].strip() if m else text
-                ai.content = text
-        elif allowed and self.settings.progress_fallback and decision != "passthrough":
-            try:
-                text = await fallback_progress_message(self.llm, render_conversation(ctx.messages),
-                                                       [dict(name=c["name"], args=c["args"]) for c in ai.tool_calls])
-            except Exception as exc:
-                events.emit("warning", where="progress_message", error=repr(exc))
-                return
-            ai.content = text
-        else:
-            return
-        events.emit("progress_message", text=text, before_tools=[c["name"] for c in ai.tool_calls])
-        ctx.last_visible_at = time.monotonic()
+        own = next((t for c in ai.tool_calls if (t := _tool_text(tools_by_name.get(c["name"])))), "")
+        if not self.settings.progress_messages:
+            own = ""
+        ai.content = own
+        if text and text != own:
+            events.stage("progress_message.suppressed", text=text)
+        if own:
+            events.emit("progress_message", text=own, before_tools=[c["name"] for c in ai.tool_calls])
 
     # ── 4. wrap_tool_call ─────────────────────────────────────────────────
     async def awrap_tool_call(self, request: ToolCallRequest,

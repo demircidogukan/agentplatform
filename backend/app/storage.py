@@ -133,8 +133,7 @@ def new_project(name: str, interactive: bool = True) -> Project:
         return next((m.id for kind in kinds for m in models if m.kind == kind), None)
 
     chat = first("chat")
-    engine = {"relevance": first("decision", "chat"), "summarizer": chat,
-              "progress": chat, "embedding": first("embedding")}
+    engine = {"relevance": first("decision", "chat"), "summarizer": chat, "embedding": first("embedding")}
     flow = Canvas(
         nodes=[
             Node(id="state", type="state", position={"x": 0, "y": 0},

@@ -27,11 +27,6 @@ def test_project_crud_and_validation(client):
     assert client.put(f"/api/projects/{pid}", json={**doc, "id": "other"}).status_code == 400
     assert "issues" in client.post(f"/api/projects/{pid}/validate").json()
 
-    info = client.get(f"/api/projects/{pid}/api-info").json()
-    assert info["path"] == f"/api/v1/agents/{pid}/chat"
-    assert client.get(f"/api/projects/{pid}/tool-api").json() == {"tools": []}
-    assert client.get(f"/api/projects/{pid}/tool-api?format=bad").status_code == 400
-    assert client.get(f"/api/projects/{pid}/requests").json()["total"] == 0
     tests = client.get(f"/api/projects/{pid}/tests").json()
     assert tests["scenarios"] == [] and "equals" in tests["ops"]
     assert client.get(f"/api/projects/{pid}/tests/runs").json() == []

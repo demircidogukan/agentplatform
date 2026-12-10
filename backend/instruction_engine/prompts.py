@@ -84,28 +84,10 @@ def system_instructions(
     return "\n\n".join(out)
 
 
-PROGRESS_NOTES = {
-    "initial": (
-        "#### Tool communication before tool use\n"
-        "If you need to use a new tool for this step, first send exactly one short, natural sentence "
-        "(in the user's language) about what you are checking (\"Checking X\", \"Let me do Y\"), "
-        "in the SAME response as the tool call. Keep it specific; don't repeat earlier wording."
-    ),
-    "interval": (
-        "#### Tool communication before tool use\n"
-        "More than {interval:g} seconds have passed since your last message to the user. If you need "
-        "a new tool now, send one short sentence updating them on what you're doing, in the same response as the tool call."
-    ),
-    "suppress": (
-        "#### Tool communication before tool use\n"
-        "Less than {interval:g} seconds have passed since your last message to the user. If you need "
-        "another tool now, call it silently without a progress update."
-    ),
-    "discourage": (
-        "#### Tool communication before tool use\n"
-        "If you need a tool in this step, call it silently. Write text only when you have a substantive answer."
-    ),
-}
+SILENT_TOOLS = (
+    "#### Tool communication before tool use\n"
+    "If you need a tool in this step, call it silently. Write text only when you have a substantive answer."
+)
 
 
 def step_instructions(
@@ -193,15 +175,3 @@ def decision_question(instruction: Instruction, extra: str = "") -> dict[str, An
             ),
         },
     }
-
-
-def progress_prompt(conversation: str, tool_calls: list[dict[str, Any]]) -> str:
-    calls = ", ".join(f"{c['name']}({json.dumps(c['args'], ensure_ascii=False)})" for c in tool_calls)
-    return f"""\
-An agent is about to run: {calls}
-
-Write exactly ONE short, natural sentence to the user (in the user's language) saying what you \
-are checking or doing right now, e.g. "Let me check that order for you." No promises about results.
-
-Conversation:
-{conversation[-4000:]}"""

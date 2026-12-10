@@ -22,7 +22,7 @@ from contextlib import aclosing
 from dataclasses import dataclass
 from typing import Any, AsyncIterator
 
-from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage
+from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage, RemoveMessage
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.types import Command
 
@@ -55,10 +55,43 @@ def _message_out(m: Any) -> dict[str, Any] | None:
         return None
     if isinstance(m, HumanMessage):
         return {"id": m.id, "role": "user", "text": text_of(m)}
+    if isinstance(m, AIMessage) and m.additional_kwargs.get("interrupted"):
+        return {"id": m.id, "role": "assistant", "text": m.additional_kwargs.get("heard", ""), "kind": "reply",
+                "node": m.name, "interrupted": True}
     if isinstance(m, AIMessage) and text_of(m).strip():
         return {"id": m.id, "role": "assistant", "text": text_of(m),
                 "kind": "progress" if m.tool_calls else "reply", "node": m.name}
     return None
+
+
+INTERRUPTED_NOTE = "[The user spoke over this reply: they heard only the words above, not the rest.]"
+
+
+def _interruption(messages: list[Any], interrupted: dict[str, Any]) -> list[Any]:
+    """The edits that make the history say what the user really heard of the last reply before they spoke over it.
+
+    The last reply (an assistant message without tool calls, after the last user message; from `node` when given)
+    is cut to `heard` and marked; later replies of that turn, never heard, are dropped. When the reply was never
+    saved (its turn was cancelled), the heard words are added as a reply of their own. Nothing heard: nothing kept.
+    """
+    heard = " ".join(str(interrupted.get("heard") or "").split())
+    node = interrupted.get("node") or None
+    last_user = max((i for i, m in enumerate(messages) if isinstance(m, HumanMessage)), default=-1)
+    replies = [m for m in messages[last_user + 1:]
+               if isinstance(m, AIMessage) and not m.tool_calls and text_of(m).strip() and not is_summary(m)]
+    target = next((m for m in reversed(replies) if node is None or m.name == node), None)
+    later = replies[replies.index(target) + 1:] if target is not None else []
+    edits: list[Any] = [RemoveMessage(id=m.id) for m in later]
+    marked = {"interrupted": True, "heard": heard}
+    if target is not None and heard:
+        edits.insert(0, AIMessage(id=target.id, name=target.name, content=f"{heard} … {INTERRUPTED_NOTE}",
+                                  additional_kwargs={**target.additional_kwargs, **marked}))
+    elif target is not None:
+        edits.insert(0, RemoveMessage(id=target.id))
+    elif heard:
+        edits.append(AIMessage(id=uuid.uuid4().hex, name=node, content=f"{heard} … {INTERRUPTED_NOTE}",
+                               additional_kwargs=marked))
+    return edits
 
 
 def _starting_values(project: Project) -> dict[str, Any]:
@@ -137,6 +170,7 @@ class Runtime:
         state: dict[str, Any] | None = None,
         trace_id: str | None = None,
         record_sent: bool = False,  # report each agent's model request ("sent" trace events)
+        interrupted: dict[str, Any] | None = None,  # {node, heard}: the user spoke over the last reply
     ) -> AsyncIterator[dict[str, Any]]:
         started = time.perf_counter()
         trace_id = trace_id or uuid.uuid4().hex
@@ -170,7 +204,7 @@ class Runtime:
         try:
             # aclosing: when the caller stops reading early, the lock is released right away.
             async with aclosing(self._locked_turn(lock, graph, config, project, new, conversation_id, trace_id,
-                                                  message, state, started)) as events:
+                                                  message, state, started, interrupted)) as events:
                 async for event in events:
                     yield event
         finally:
@@ -179,7 +213,7 @@ class Runtime:
 
     async def _locked_turn(self, lock: asyncio.Lock, graph: Any, config: dict[str, Any], project: Project, new: bool,
                            conversation_id: str, trace_id: str, message: str | None, state: dict[str, Any] | None,
-                           started: float) -> AsyncIterator[dict[str, Any]]:
+                           started: float, interrupted: dict[str, Any] | None = None) -> AsyncIterator[dict[str, Any]]:
         async with lock:
             snap = await graph.aget_state(config)
             if not new and not snap.values:
@@ -193,12 +227,13 @@ class Runtime:
             if new:  # a new conversation starts from the State box's values, not from nothing
                 before_vars = {**_starting_values(project), **(state or {})}
 
+            edits = _interruption(snap.values.get("messages") or [], interrupted) if interrupted and not new else []
             inp: Any = {}
             if not new and _waiting(snap):  # an "Ask the user" box gets this message as its answer
-                inp = Command(resume=message)
+                inp = Command(resume=message, update={"messages": edits}) if edits else Command(resume=message)
             else:
-                if message:
-                    inp["messages"] = [HumanMessage(content=message)]
+                if message or edits:
+                    inp["messages"] = edits + ([HumanMessage(content=message)] if message else [])
                 if new and state:
                     inp["vars"] = dict(state)
 
@@ -222,7 +257,8 @@ class Runtime:
                 "type": "done",
                 "conversation_id": conversation_id,
                 "trace_id": trace_id,
-                "messages": [o for m in values.get("messages", []) if m.id not in before_ids and (o := _message_out(m))],
+                "messages": [o for m in values.get("messages", [])
+                             if m.id not in before_ids and not m.additional_kwargs.get("interrupted") and (o := _message_out(m))],
                 "tool_calls": list(tool_calls.values()),
                 "vars": after_vars,
                 "var_changes": {k: {"from": before_vars.get(k), "to": v}

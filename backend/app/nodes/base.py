@@ -50,6 +50,9 @@ class FlowNode:
     # ends_turn: in an interactive project only the Response block may follow it; the name issues use.
     speaks: ClassVar[str | None] = None
     ends_turn: ClassVar[str | None] = None
+    # exit_handles: connection dots that leave before the box said anything, so ends_turn
+    # does not apply to them (the Agent's Select slice).
+    exit_handles: ClassVar[tuple[str, ...]] = ()
 
     def target(self, node_id: str, handle: str | None) -> str:
         """The graph node a connection arriving at this box (on `handle`) lands on."""

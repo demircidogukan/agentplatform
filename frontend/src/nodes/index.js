@@ -28,8 +28,10 @@ export const nodeTypes = Object.fromEntries(Object.values(ALL_DEFS).map((def) =>
 export { EDGE_KINDS, LINK_KINDS, agentEdgeMeaning, edgeTypes } from './edges.jsx'
 export { setters } from './canvas/condition/index.jsx'
 
-export function flowEdgeAllowed(a, b, interactive = true) {
+export function flowEdgeAllowed(a, b, interactive = true, handle = null) {
   if (!a || !b || b === 'state' || a === 'response' || !FLOW_DEFS[a] || !FLOW_DEFS[b]) return false
+  // A dot that leaves before the box said anything (the Agent's Select slice) may go anywhere.
+  if (handle && FLOW_DEFS[a].exitHandles?.includes(handle)) return b !== 'response'
   // An agent or a reply ends the turn.
   return !interactive || !FLOW_DEFS[a].endsTurn || b === 'response'
 }

@@ -8,7 +8,7 @@ from pydantic import Field
 from instruction_engine import text_of
 
 from ....compiler.state import FlowState
-from ....schema import OUTPUTS, USER_MESSAGE, Loose, Node, Variable
+from ....schema import EXIT_REASON, OUTPUTS, SECTIONS, USER_MESSAGE, Loose, Node, Variable
 from ....templating import coerce
 from ...base import FlowNode, GraphPart, output
 
@@ -48,6 +48,10 @@ class StateNode(FlowNode):
                 v.err(f"'{OUTPUTS}' is taken: box outputs are saved there", node_id)
             if var.name == USER_MESSAGE:
                 v.err(f"'{USER_MESSAGE}' is taken: it always holds what the user said last", node_id)
+            if var.name == SECTIONS:
+                v.err(f"'{SECTIONS}' is taken: it counts how often each agent section was selected", node_id)
+            if var.name == EXIT_REASON:
+                v.err(f"'{EXIT_REASON}' is taken: it says why an agent left from its Select dot", node_id)
             if var.name in names:
                 v.err(f"Variable '{var.name}' is declared twice", node_id)
             names.add(var.name)

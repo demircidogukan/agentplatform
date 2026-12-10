@@ -73,9 +73,7 @@ class ToolData(Loose):
     description: str = ""
     kind: Literal["mock", "http", "python", "mcp", "knowledge"] = "mock"
     parameters: list[ToolParam] = Field(default_factory=list)
-    # What the user sees before the tool runs: a sentence the model writes ("ai"),
-    # the designer's own `progress_text` ("text"; empty = nothing) or nothing ("none")
-    progress: Literal["ai", "text", "none"] = "ai"
+    # Shown to the user, exactly as written, before the tool runs; empty = nothing.
     progress_text: str = ""
     gate: ToolGate = Field(default_factory=ToolGate)
     # mock

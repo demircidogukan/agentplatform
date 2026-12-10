@@ -58,6 +58,9 @@ class ModelProfile(Loose):
     base_url: str | None = None  # openai_compatible only
     reasoning: Literal["off", "low", "medium", "high"] | None = None
     temperature: float | None = None
+    # OpenRouter only: its provider-routing preferences, sent as they are, e.g.
+    # {"sort": "latency", "quantizations": ["fp4"]} to get a fast host. None = OpenRouter's default.
+    routing: dict[str, Any] | None = None
 
     @property
     def decisions_api(self) -> bool:
@@ -76,8 +79,23 @@ class EngineModels(Loose):
     summarizer: str | None = None
     # Older projects only: instructions no longer get generated examples. Kept, not read.
     enrichment: str | None = None
+    # Older projects only: tools no longer get a model-written progress message. Kept, not read.
     progress: str | None = None
     embedding: str | None = None
+
+
+class VoiceSettings(Loose):
+    """How a phone call listens and speaks while this agent is the one talking (app/phone/).
+    In the editor: the agent's Reply part."""
+
+    stt_model: str = ""  # one of voice.STT_PARTS; empty = "stt_model" in phone.json
+    language: str = "tr"  # the caller's: "tr", "en" or "auto"
+    speed: float = 1.0  # of the reply's speech
+    barge_in: bool = True  # speaking over the reply stops it
+    smart_turn: bool = True  # Smart Turn judges at each short pause whether the caller has finished
+    max_pause_ms: int = 2000  # with Smart Turn: a pause this long ends the turn anyway
+    end_pause_ms: int = 750  # without it: this pause ends the turn
+    isolate: bool = False  # keep only the caller's voice (VoxLock)
 
 
 class Project(Loose):
@@ -114,6 +132,10 @@ class Variable(Loose):
 OUTPUTS = "nodes"
 # Built-in variable: what the user said last. State and "Ask the user" write it, boxes only read it.
 USER_MESSAGE = "user_message"
+# Built-in variable: how many times each agent section (by its title) was selected in this conversation.
+SECTIONS = "sections"
+# Built-in variable: why an agent left from its Select dot (the exit condition's name), "" when it answered.
+EXIT_REASON = "exit"
 
 
 # ── shared by several box types ───────────────────────────────────────────────

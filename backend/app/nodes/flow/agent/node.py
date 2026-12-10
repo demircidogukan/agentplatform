@@ -6,19 +6,30 @@ from typing import Any, Literal
 from langchain.agents import create_agent
 from langchain_core.messages import AIMessage, HumanMessage, RemoveMessage
 from langchain_core.runnables import RunnableConfig
+from langgraph.graph import END
 from langgraph.graph.message import REMOVE_ALL_MESSAGES
+from langgraph.types import Command
 from pydantic import Field
 
-from instruction_engine import InstructionMiddleware, Settings, ToolGateMiddleware, is_summary, text_of
+from instruction_engine import InstructionMiddleware, Settings, ToolGateMiddleware, events, is_summary, text_of
 
 from ....compiler.state import FlowState
 from ....runtime.models import DECISIONS_API_ROLES, ENGINE_ROLES, ROLE_KINDS
-from ....schema import OUTPUTS, Canvas, EngineModels, Loose, Node
-from ....templating import base_context, check_syntax, render, render_vars
+from ....schema import EXIT_REASON, OUTPUTS, SECTIONS, Canvas, EngineModels, Loose, Node, VoiceSettings
+from ....templating import base_context, check_syntax, evaluate, render, render_vars
 from ...base import CONTINUE_NOTE, OPENING_NOTE, TASK_NOTE, FlowNode, GraphPart, output
 from .canvas import build_behavior, check_canvas
 from .prompt import SentRecorderMiddleware, UserPromptMiddleware
 from .summary import KEEP, TRIGGER, HistorySummary, summary_message
+
+
+class ExitRule(Loose):
+    """One reason to leave right after selection, before the agent says anything."""
+    id: str = ""
+    name: str = ""  # written to state.exit when it is the one that holds
+    when: str = ""  # Jinja boolean over the variables (the editor writes it for "section selected N times")
+    section: str | None = None  # editor-only: the section counted, when the rule was picked that way
+    times: int | None = None
 
 
 class AgentData(Loose):
@@ -29,21 +40,48 @@ class AgentData(Loose):
     model: str | None = None  # ModelProfile id that writes the replies
     engine_models: EngineModels = Field(default_factory=EngineModels)  # the engine's other models
     max_steps: int = 10
-    progress_messages: Literal["encourage", "discourage", "passthrough"] = "encourage"
     stream: bool = True  # send the reply token by token (interactive projects only)
+    voice: VoiceSettings = Field(default_factory=VoiceSettings)  # phone calls only
     # "shared": the agent reads the conversation as the user sees it (every box's messages).
     # "own": only the turns it answered itself; its history (and its summary) is kept in its session.
     history: Literal["shared", "own"] = "shared"
     canvas: Canvas = Field(default_factory=Canvas)
+    # Checked in order right after selection; the first that holds ends the agent's run there and the
+    # flow goes on along the one connection from the Select dot (a Router there reads state.exit).
+    exits: list[ExitRule] = Field(default_factory=list)
+
+
+EXIT = "select"  # the dot on the Select slice: leaves after selection, before the agent says anything
+
+
+def exit_edges(edges: list[Any], node_id: str) -> list[Any]:
+    """The connections leaving the agent's Select slice (one is allowed)."""
+    return [e for e in edges if e.source == node_id and e.sourceHandle == EXIT]
 
 
 class AgentNode(FlowNode):
     type = "agent"
     ends_turn = "an Agent"
+    exit_handles = (EXIT,)
     Data = AgentData
 
     def compile(self, b, node: Node) -> GraphPart:
         data = AgentData.model_validate(node.data)
+        rules = [r for r in data.exits if r.when.strip()]
+        edge = next((e for e in exit_edges(b.project.flow.edges, node.id) if e.target in b.nodes), None)
+        leaves = bool(rules and edge)  # conditions with nowhere to go do nothing (validation says so)
+        land = b.landing(edge) if leaves else None
+        replies_to = [t for h, t in b.targets.get(node.id, []) if h != EXIT]
+
+        def exit_when(variables: dict[str, Any]) -> str | None:
+            ctx = base_context(variables)
+            for r in rules:
+                try:
+                    if evaluate(r.when, ctx):
+                        return r.name or r.id or "exit"
+                except Exception as exc:  # a broken condition never leaves
+                    events.emit("warning", node=node.id, where="exit", rule=r.name, error=str(exc))
+            return None
         behavior = build_behavior(data.canvas, b.var_types, b.project.id)
         model = b.models.chat(data.model, f"Agent '{data.title or node.id}'")
         interactive = b.project.interactive
@@ -62,10 +100,12 @@ class AgentNode(FlowNode):
             agent_description=describe,
             settings=Settings(
                 max_steps=data.max_steps,
-                progress_mode=data.progress_messages if interactive else "discourage",
+                progress_messages=interactive,
             ),
             llm=engine_llm,
             text_renderer=render_vars,
+            count_sections=SECTIONS,
+            exit_when=exit_when if leaves else None,
         )
         # Every tool is given to the agent; the gate (outermost) decides which ones the model
         # is offered at each call, then the engine chooses among those.
@@ -139,13 +179,24 @@ class AgentNode(FlowNode):
                 messages = [RemoveMessage(id=REMOVE_ALL_MESSAGES), *after]
             else:
                 messages = [m for m in after if m.id not in shared_ids]
-            return {
+            update = {
                 "messages": messages,
                 "vars": changed,
                 "sessions": {node.id: session},
             }
+            if not leaves:
+                return update
+            # Left from the Select slice: say why (state.exit) and go on along that connection;
+            # otherwise state.exit is emptied and the flow goes to what follows a reply.
+            left = result.get("agent_exit")
+            changed[EXIT_REASON] = left or ""
+            return Command(update=update, goto=[land] if left else (replies_to or END))
 
-        return GraphPart([(node.id, run, None)], [node.id], b.next_of(node.id))
+        if not leaves:
+            return GraphPart([(node.id, run, None)], [node.id], b.next_of(node.id))
+        # Command decides at run time, like a router: no drawn edges are added (no exits).
+        targets = tuple(dict.fromkeys([*replies_to, land])) or (END,)
+        return GraphPart([(node.id, run, targets)])
 
     def validate(self, v, node_id: str, data: AgentData) -> None:
         v.check_model(data.model, node_id, "Conversation model")
@@ -157,6 +208,32 @@ class AgentNode(FlowNode):
         if (msg := check_syntax(data.prompt)):
             v.err(f"User prompt: {msg}", node_id)
         check_canvas(v, node_id, data.canvas)
+        for e in v.out_edges.get(node_id, []):
+            if e.sourceHandle not in (None, EXIT):
+                v.err(f"A connection leaves from an unknown dot '{e.sourceHandle}'", node_id)
+        names: set[str] = set()
+        for r in data.exits:
+            label = r.name.strip() or "(no name)"
+            if not r.name.strip():
+                v.err("An exit condition needs a name: it is what state.exit says", node_id)
+            elif r.name in names:
+                v.err(f"Exit condition '{r.name}' is there twice", node_id)
+            names.add(r.name)
+            if not r.when.strip():
+                v.err(f"Exit condition '{label}' has no condition yet", node_id)
+            elif (msg := check_syntax(r.when, expression=True)):
+                v.err(f"Exit condition '{label}': {msg}", node_id)
+        leaving = exit_edges(v.project.flow.edges, node_id)
+        if len(leaving) > 1:
+            v.err("Only one connection can leave from Select: send it to a Router to choose by state.exit", node_id)
+        if leaving and not data.exits:
+            v.err("Something is connected to the Select dot but there is no exit condition: add one in Select", node_id)
+        if data.exits and not leaving:
+            v.warn("There are exit conditions but nothing is connected to the Select dot: the agent never leaves", node_id)
+        for e in leaving:
+            target = v.nodes.get(e.target)
+            if target is not None and target.type == "response":
+                v.warn("The connection from Select goes straight to the Response block: the turn ends with nothing said", node_id)
 
 
 NODE = AgentNode()

@@ -56,7 +56,7 @@ export function describe(t, titleOf) {
 
     case 'warning': return { name: `Problem in ${t.where || 'a step'} (continued anyway)`, rows: [['Error', t.error || '']] }
     case 'selection.recheck': return { name: 'Re-checked instructions after the tool call', rows: [['After', (t.after_tools || []).join(', ')], ['Checked', names(t.instructions).join(', ')]] }
-    case 'progress_message.suppressed': return { name: 'Progress message not shown', rows: [['Text', t.text || '']] }
+    case 'progress_message.suppressed': return { name: 'Model text next to a tool call (not shown)', rows: [['Text', t.text || '']] }
     case 'summary.done': return { name: `Summarized ${t.removed_messages} older messages`, rows: [['Summary', t.summary || '']] }
     // Internal bookkeeping with nothing to decide.
     case 'prepared': case 'summary.check': case 'status': case 'model_call': case 'knowledge': case 'node_output': return null
@@ -117,8 +117,18 @@ export default function TraceView({ turn, ms, titleOf }) {
   const total = Math.max(ms || 0, ...spans.map((s) => s.end), 1)
   const boxes = spans.filter((s) => s.kind === 'box').sort((a, b) => (a.order ?? a.start) - (b.order ?? b.start))
   const boxIds = new Set(boxes.map((b) => b.node))
-  const children = (b) => spans.filter((s) => s.kind !== 'box' && s.node === b.node).sort((a, c) => a.end - c.end)
-  const loose = spans.filter((s) => s.kind !== 'box' && !boxIds.has(s.node))
+  // A call that did not say which box made it (a top-level box such as a Router has no subgraph to
+  // name it) belongs to the box that was running then: the one its time overlaps most (the two are
+  // measured apart, so the call can seem to start a little before its box).
+  const overlap = (s, b) => Math.min(Math.max(s.end, s.start + 1), b.end + 1) - Math.max(s.start, b.start)  // an event lasts 1 ms here
+  for (const s of spans) {
+    if (s.kind === 'box') continue
+    if (boxIds.has(s.node)) { s.owner = s.node; continue }
+    const best = boxes.reduce((m, b) => (overlap(s, b) > (m ? overlap(s, m) : 0) ? b : m), null)
+    s.owner = best?.node
+  }
+  const children = (b) => spans.filter((s) => s.kind !== 'box' && s.owner === b.node).sort((a, c) => a.end - c.end)
+  const loose = spans.filter((s) => s.kind !== 'box' && !s.owner)
   const top = [...boxes, ...loose]
   const llm = spans.filter((s) => s.kind === 'llm').length, tools = spans.filter((s) => s.kind === 'tool').length
 

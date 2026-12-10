@@ -154,9 +154,11 @@ def _shape_issues(project: Project, nodes: dict, out_edges: dict[str, list]) -> 
             if speaks:
                 err(f"'{speaks}' talks to a user: this project is not interactive", node.id)
         elif what:
-            if any(kind(e.target) != "response" for e in edges):
+            exits = getattr(box(node), "exit_handles", ())
+            said = [e for e in edges if e.sourceHandle not in exits]
+            if any(kind(e.target) != "response" for e in said):
                 err(f"Nothing can run after {what}: connect it only to the Response block", node.id)
-            elif not any(kind(e.target) == "response" for e in edges):
+            elif not any(kind(e.target) == "response" for e in said):
                 err(f"{what} must be connected to the Response block", node.id)
         if node.type == "agent" and reaches_agent([e.target for e in edges]):
             err("Another agent follows this one: a path can have only one agent", node.id)

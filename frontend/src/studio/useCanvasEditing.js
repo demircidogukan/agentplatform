@@ -32,11 +32,15 @@ export function useCanvasEditing({ canvas, level, selected, setSelected, setProj
     const a = typeOf(c.source), b = typeOf(c.target)
     if (level) return !!agentEdgeMeaning(a, b)
     if (b === 'replies' && !c.targetHandle) return false
-    return !!flowEdgeAllowed(a, b, interactive)
+    return !!flowEdgeAllowed(a, b, interactive, c.sourceHandle)
   }, [typeOf, level, interactive])
   const onConnect = useCallback((c) => {
     if (!isValidConnection(c)) return
     edit((cv) => {
+      // An exit dot (an Agent's Select) has one connection: a new one replaces the old.
+      if (!level && FLOW_DEFS[typeOf(c.source)]?.exitHandles?.includes(c.sourceHandle)) {
+        cv = { ...cv, edges: cv.edges.filter((e) => !(e.source === c.source && e.sourceHandle === c.sourceHandle)) }
+      }
       if (cv.edges.some((e) => e.source === c.source && e.target === c.target && (e.sourceHandle || null) === (c.sourceHandle || null)
         && (level || (e.targetHandle || null) === (c.targetHandle || null)))) return cv
       const e = { id: uid('e'), source: c.source, target: c.target }

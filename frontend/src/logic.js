@@ -128,6 +128,15 @@ export const nextNodeId = (nodes, type) => {
 
 // Built in, read only: the backend keeps it up to date (USER_MESSAGE in backend/app/schema.py).
 export const USER_MESSAGE = { name: 'user_message', type: 'string', description: 'what the user said last' }
+// Built in, read only (SECTIONS in backend/app/schema.py): {section title: times selected} over the conversation.
+export const SECTIONS = { name: 'sections', type: 'json', description: 'how many times each agent section was selected' }
+
+// Built in, read only (EXIT_REASON in backend/app/schema.py): the name of the exit condition an agent
+// left by, "" when it answered. A Router after the Select dot chooses with it.
+export const EXIT = { name: 'exit', type: 'string', description: 'why an agent left from Select (its exit condition)' }
+
+// An agent exit condition written as "<section> selected N times".
+export const sectionCountExpr = (title, times) => `(state.sections or {}).get(${JSON.stringify(title)}, 0) >= ${Number(times) || 1}`
 
 // Variables declared on the State box.
 export function variablesOf(project) {

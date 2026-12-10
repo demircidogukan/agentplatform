@@ -303,5 +303,5 @@ def build_tool(data: ToolData, var_types: dict[str, str], project_id: str = "") 
         name=data.name,
         description=data.description or data.title or data.name,
         args_schema=_args_model(data.name, data.parameters),
-        metadata={"kind": data.kind, "progress": data.progress, "progress_text": data.progress_text},
+        metadata={"kind": data.kind, "progress_text": data.progress_text},
     )

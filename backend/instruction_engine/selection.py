@@ -72,8 +72,8 @@ class TurnContext:
     tool_outputs: list[str] = field(default_factory=list)
     directives: list[str] = field(default_factory=list)
     steps: int = 0
-    last_visible_at: float | None = None
     giving_up: bool = False
+    counted: set[str] = field(default_factory=set)  # sections already counted this turn
     started_at: float = field(default_factory=time.monotonic)
 
     @property

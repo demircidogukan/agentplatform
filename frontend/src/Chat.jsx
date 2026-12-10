@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from 'react'
 import { api, streamChat } from './api.js'
 import { USER_MESSAGE, parseDefault } from './logic.js'
 import StatePanel from './StatePanel.jsx'
-import TraceView, { callName, describe } from './Trace.jsx'
+import TraceView from './Trace.jsx'
+import { newTurn, recordEvent } from './turnRecord.js'
 import SentButton from './SentView.jsx'
 
 const show = (v) => (typeof v === 'string' ? v : JSON.stringify(v))
@@ -10,16 +11,6 @@ const short = (s, n = 160) => (s && s.length > n ? s.slice(0, n) + '…' : s)
 
 function pretty(text) {
   try { return JSON.stringify(JSON.parse(text), null, 2) } catch { return text }
-}
-
-// One turn's record, handed to the canvas so it can light up the boxes that ran.
-function newTurn() {
-  return { flow: {}, routes: {}, agents: {}, trace: [], sent: [], spans: [], said: [], firstWord: null, firstReply: null, ms: null }
-}
-
-function agentOf(turn, node) {
-  turn.agents[node] ??= { selected: {}, tools: new Set(), active: [] }
-  return turn.agents[node]
 }
 
 export default function Chat({ project, variables, setVariables, titleOf, beforeSend, onTurn, onIssues, onCollapse, hidden }) {
@@ -78,33 +69,17 @@ export default function Chat({ project, variables, setVariables, titleOf, before
     abort.current = ctl
     const patch = (fn) => setItems((xs) => fn([...xs]))
 
-    // Each step's end is when its event arrived; its start is that minus its duration.
     const at = () => performance.now() - started
-    const span = (x) => { turn.spans.push({ ...x, end: at() }) }
-    const calls = {}
-    // Every text that reached the user, with when: the trace marks the step that produced it.
-    const streams = {}
-    const said = (x) => {
-      if (turn.firstReply == null) turn.firstReply = x.at
-      turn.said.push(x)
-    }
     const onEvent = (ev) => {
+      recordEvent(turn, ev, at(), titleOf)  // the trace, the canvas highlights, what was sent
       switch (ev.type) {
         case 'start':
           setCid(ev.conversation_id); if (interactive) localStorage.setItem(storeKey, ev.conversation_id)
           break
-        case 'node': {
-          const f = (turn.flow[ev.node] ??= { order: Object.keys(turn.flow).length })
-          Object.assign(f, { status: ev.status, ms: ev.ms ?? f.ms, error: ev.error })
-          if (ev.status !== 'start') span({ kind: 'box', node: ev.node, order: f.order, name: titleOf(ev.node) + (ev.status === 'waiting' ? ' · waits for the user' : ev.status === 'error' ? ' · failed' : ''),
-            ms: ev.ms, failed: ev.status === 'error', rows: ev.error ? [['Error', ev.error]] : [] })
+        case 'node':
           onTurn({ ...turn, live: true })
           break
-        }
         case 'token':
-          if (turn.firstWord == null) turn.firstWord = at()
-          if (!streams[ev.id]) said(streams[ev.id] = { node: ev.node, at: at(), text: '', streamed: true })
-          streams[ev.id].text += ev.text
           patch((xs) => {
             const i = xs.findIndex((x) => x.draft && x.id === ev.id)
             if (i >= 0) xs[i] = { ...xs[i], text: xs[i].text + ev.text }
@@ -112,12 +87,7 @@ export default function Chat({ project, variables, setVariables, titleOf, before
             return xs
           })
           break
-        case 'message': {
-          // The final text of a streamed reply closes it; otherwise the message arrives whole.
-          const progress = ev.kind === 'progress'
-          const open = turn.said.findLast((x) => x.streamed && !x.closed && x.node === ev.node)
-          if (open) Object.assign(open, { closed: true, text: ev.text, progress })
-          else said({ node: ev.node, at: at(), text: ev.text, progress })
+        case 'message':
           onTurn({ ...turn, live: true })
           patch((xs) => {
             let i = -1
@@ -128,15 +98,10 @@ export default function Chat({ project, variables, setVariables, titleOf, before
             return xs
           })
           break
-        }
         case 'tool':
           if (ev.phase === 'call') {
-            agentOf(turn, ev.node).tools.add(ev.name)
-            calls[ev.id] = ev.args
             patch((xs) => [...xs, { kind: 'tool', id: ev.id, node: ev.node, name: ev.name, args: ev.args }])
           } else {
-            span({ kind: 'tool', node: ev.node, name: ev.name, ms: ev.ms, input: calls[ev.id] ?? null, output: ev.content,
-              rows: ev.vars && Object.keys(ev.vars).length ? [['Sets', Object.entries(ev.vars).map(([k, v]) => `${k} = ${show(v)}`).join(', ')]] : [] })
             patch((xs) => {
               const i = xs.findIndex((x) => x.kind === 'tool' && x.id === ev.id)
               const res = { result: ev.content, vars: ev.vars, ms: ev.ms }
@@ -147,32 +112,10 @@ export default function Chat({ project, variables, setVariables, titleOf, before
           }
           onTurn({ ...turn, live: true })
           break
-        case 'trace': {
-          if (ev.event === 'sent') { turn.sent.push(ev); break }
-          turn.trace.push(ev)
-          if (ev.event === 'model_call') {
-            span({ kind: ev.route?.startsWith('embedding') ? 'embed' : 'llm', node: ev.node, name: callName(ev.route), model: ev.model, ms: ev.ms,
-              tokens: ev.input_tokens != null ? `${ev.input_tokens} in${ev.output_tokens != null ? ` · ${ev.output_tokens} out` : ''}` : '', raw: ev })
-          } else if (ev.event === 'knowledge') {
-            span({ kind: 'kb', node: ev.node, name: `Search “${ev.kb}”`, ms: ev.ms, input: ev.query, rows: [['Found', `${ev.results} result${ev.results === 1 ? '' : 's'}`]], raw: ev })
-          } else {
-            const d = describe(ev, titleOf)
-            if (d) span({ kind: 'event', node: ev.node, ...d, raw: ev })
-          }
-          if (ev.event === 'route') {
-            turn.routes[ev.node] = ev.route
-          } else if (ev.event === 'stage' && ev.stage === 'selection.resolved') {
-            const a = agentOf(turn, ev.node)
-            for (const s of ev.selected || []) a.selected[s.instruction] = s.why || s.by
-            a.active = ev.active_set || []
-          }
-          onTurn({ ...turn, live: true })
+        case 'trace':
+          if (ev.event !== 'sent') onTurn({ ...turn, live: true })
           break
-        }
         case 'done': {
-          turn.ms = ev.ms
-          // A reply that was neither streamed nor sent as a message reaches the user with the result.
-          if (turn.firstReply == null && ev.messages.some((m) => m.role === 'assistant')) turn.firstReply = at()
           setVars(ev.vars)
           setWaiting(ev.waiting || null)
           setChanges(ev.var_changes || {})

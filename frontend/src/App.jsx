@@ -15,13 +15,11 @@ import PromptPreview from './PromptPreview.jsx'
 import Chat from './Chat.jsx'
 import ModelsModal from './ModelsModal.jsx'
 import KnowledgeModal from './KnowledgeModal.jsx'
-import Requests from './Requests.jsx'
 import Tests from './Tests.jsx'
-import ApiDocs from './ApiDocs.jsx'
 import ProjectList from './ProjectList.jsx'
 import ProjectSwitcher from './ProjectSwitcher.jsx'
 import { layout, flowLayout } from './layout.js'
-import { USER_MESSAGE, variablesOf, outputsOf, toolView } from './logic.js'
+import { EXIT, SECTIONS, USER_MESSAGE, variablesOf, outputsOf, toolView } from './logic.js'
 import { EMPTY, canvasOf, dropDeadRouteEdges, toSaved, withLayout } from './studio/document.js'
 import NewProjectModal from './studio/NewProjectModal.jsx'
 import { useCanvasEditing } from './studio/useCanvasEditing.js'
@@ -32,8 +30,6 @@ import { exportProject, importProject } from './studio/files.js'
 const VIEWS = [
   { id: 'flow', ico: '🧩', label: 'Flow' },
   { id: 'tests', ico: '🧪', label: 'Tests' },
-  { id: 'api', ico: '🔌', label: 'API' },
-  { id: 'requests', ico: '📜', label: 'Requests' },
 ]
 // Same bar as the views, but these open a dialog over the current view.
 const DIALOGS = [
@@ -53,12 +49,13 @@ function Studio() {
   const [toast, setToast] = useState('')
   const [chatOpen, setChatOpen] = useState(true)
   const [tab, setTab] = useState('editor')       // right panel while a box is selected: editor | chat
-  useEffect(() => { setTab('editor') }, [selected])
+  // Which part of an Agent box was clicked (Select / Think / Reply): its editor shows only that part.
+  const [agentFocus, setAgentFocus] = useState(null)
+  useEffect(() => { setTab('editor') }, [selected, agentFocus])
   const [fitPending, setFitPending] = useState(false)
-  const [view, setView] = useState('flow')        // flow | tests | api | requests
+  const [view, setView] = useState('flow')        // flow | tests
   const [catalog, setCatalog] = useState({ models: [], keys: {} })  // the studio's model list
   const [kbs, setKbs] = useState([])
-  const [showConv, setShowConv] = useState(null)  // conversation to open on the Requests page
   const [onList, setOnList] = useState(true)      // the project list (the start page) instead of the editor
   const flow = useReactFlow()
 
@@ -78,7 +75,7 @@ function Studio() {
     const flow = dropDeadRouteEdges(saved.flow)
     const p = { ...saved, flow }
     // Dirty when a leftover connection was dropped, so that saving fixes the stored project.
-    setProject(p); setLevel(null); setSelected(null); setDirty(flow !== saved.flow); setTurn(null); setShowConv(null); setOnList(false)
+    setProject(p); setLevel(null); setSelected(null); setDirty(flow !== saved.flow); setTurn(null); setOnList(false)
     reloadKbs(id)
     api.validate(id).then((r) => setIssues(r.issues)).catch(() => setIssues([]))
     setFitPending(true)
@@ -126,7 +123,10 @@ function Studio() {
     return () => window.removeEventListener('keydown', onKey)
   }, [project, onList, view, modal, history, level, selected])
 
-  const openCanvas = useCallback((id) => { setLevel(id); setSelected(null); setFitPending(true) }, [])
+  // part: which arm of the agent opens first ('prompt' or 'tools'), from the slice that was clicked.
+  // null = the whole agent (prompt and tools); 'prompt' or 'tools' = only that one.
+  const [agentPart, setAgentPart] = useState(null)
+  const openCanvas = useCallback((id, part = null) => { setAgentPart(part); setLevel(id); setSelected(null); setFitPending(true) }, [])
   const listMode = !!level
   const backToFlow = () => { setSelected(level); setLevel(null); setFitPending(true) }
 
@@ -161,7 +161,7 @@ function Studio() {
 
   function backToList() {
     if (dirty && !confirm('You have unsaved changes. Leave anyway?')) return
-    setProject(null); setDirty(false); setLevel(null); setSelected(null); setTurn(null); setShowConv(null); setOnList(true)
+    setProject(null); setDirty(false); setLevel(null); setSelected(null); setTurn(null); setOnList(true)
     reloadProjects()
   }
 
@@ -179,7 +179,7 @@ function Studio() {
 
   const variables = useMemo(() => (project ? variablesOf(project) : []), [project])
   // What templates and conditions can read: the variables and every box's output.
-  const readable = useMemo(() => [USER_MESSAGE, ...variables, ...outputsOf(project)], [variables, project])
+  const readable = useMemo(() => [USER_MESSAGE, SECTIONS, EXIT, ...variables, ...outputsOf(project)], [variables, project])
   // The state panel edits the State box's variables.
   const setVariables = useCallback((vars) => {
     setProject((p) => ({ ...p, flow: { ...p.flow, nodes: p.flow.nodes.map((n) => (n.type === 'state' ? { ...n, data: { ...n.data, variables: vars } } : n)) } }))
@@ -217,7 +217,9 @@ function Studio() {
   const hasResponse = project?.flow.nodes.some((n) => n.type === 'response')
   // Inside an agent: its canvas, so a box's editor can change its connections (a tool's "Only in").
   const ctx = { interactive, variables, readable, models: catalog.models, catalog, kbs, openKbs: () => setModal('kbs'), openCanvas,
-    canvas: level ? canvas : null, editCanvas: level ? edit : null }
+    canvas: level ? canvas : null, editCanvas: level ? edit : null,
+    // On the flow: its boxes and connections, so the Agent editor can set the conditions of its Select connections.
+    flow: level ? null : canvas, editFlow: level ? null : edit, agentFocus, setAgentFocus }
 
   // One panel on the right: the selected box's settings and the test chat take turns in it.
   const showEditor = !!editingView && tab === 'editor'
@@ -251,10 +253,7 @@ function Studio() {
     {toast && <div className="toast">{toast}</div>}
 
     {onList || !project ? <ProjectList projects={projects} onOpen={open} onNew={() => setModal('new')} onImport={(file) => importProject(file, { reloadProjects, setToast })} onExport={(id) => exportProject(id, setToast)} onDelete={deleteProject} />
-      : view === 'tests' ? <Tests projectId={project.id} dirty={dirty} onSave={save} models={catalog.models}
-        onShowConversation={(cid) => { setShowConv(cid); setView('requests') }} />
-      : view === 'api' ? <ApiDocs projectId={project.id} dirty={dirty} onShowRequests={() => setView('requests')} />
-      : view === 'requests' ? <Requests projectId={project.id} openConversation={showConv} onOpened={() => setShowConv(null)} />
+      : view === 'tests' ? <Tests projectId={project.id} dirty={dirty} onSave={save} models={catalog.models} />
       : <main>
       {!level && <aside className="left">
         <div className="sub">{level ? 'Agent' : 'Flow'} <small>drag onto the canvas</small></div>
@@ -270,14 +269,18 @@ function Studio() {
           {level && <><span>›</span><span className="here">🤖 {flowNode(level)?.data.title || 'Agent'}</span>
             <button className="crumb-btn" onClick={backToFlow}>← Flow</button></>}
         </div>
-        {listMode ? <AgentBuilder onPreview={() => setModal('preview')} agent={flowNode(level)} onAgent={(patch) => updateNode(level, patch)} canvas={canvas} edit={edit} onEdit={setSelected} selected={selected}
+        {listMode ? <AgentBuilder key={level} part={agentPart} onPreview={() => setModal('preview')} agent={flowNode(level)} onAgent={(patch) => updateNode(level, patch)} canvas={canvas} edit={edit} onEdit={setSelected} selected={selected}
           agentTurn={agentTurn} kbById={kbById} kbs={kbs} catalog={toolCatalog} variables={readable} issuesOf={(id) => issues.filter((i) => i.node === level && i.agent_node === id)} /> : <ReactFlow
           key={level || 'flow'}
           nodes={placedNodes} edges={viewEdges} nodeTypes={nodeTypes} edgeTypes={edgeTypes}
           onNodesChange={onNodesChange} onEdgesChange={onEdgesChange}
           onConnect={onConnect} isValidConnection={isValidConnection} connectionMode={level ? 'loose' : 'strict'}
-          onNodeClick={(_, n) => { if (n.type !== 'response') setSelected(n.id) }} onPaneClick={() => setSelected(null)}
-          onNodeDoubleClick={(_, n) => { if (!level && n.type === 'agent') openCanvas(n.id) }}
+          onNodeClick={(e, n) => {
+            if (n.type === 'response') return
+            const part = n.type === 'agent' && !level ? e.target.closest?.('[data-part]')?.dataset.part : null
+            if (part === 'prompt' || part === 'tools') return openCanvas(n.id, part)
+            setAgentFocus(part || null); setSelected(n.id)
+          }} onPaneClick={() => setSelected(null)}
           deleteKeyCode={['Delete', 'Backspace']} forceColorMode="light" minZoom={0.1} fitView
         >
           <Background gap={18} />
